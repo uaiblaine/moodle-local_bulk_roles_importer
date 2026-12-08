@@ -42,6 +42,15 @@ $setting = new admin_setting_configselect(
 );
 $settingsmain->add($setting);
 
+// Roles an import may create or update, from either source; empty allows every role.
+$settingsmain->add(new admin_setting_configtextarea(
+    'local_bulk_roles_importer/allowedroles',
+    new lang_string('label:allowedroles', 'local_bulk_roles_importer'),
+    new lang_string('label:allowedrolesdescription', 'local_bulk_roles_importer'),
+    '',
+    PARAM_TEXT
+));
+
 // Scheduled task external settings link.
 $taskurl = new moodle_url('/admin/tool/task/scheduledtasks.php', [
     'action' => 'edit',

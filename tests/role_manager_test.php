@@ -59,7 +59,7 @@ final class role_manager_test extends advanced_testcase {
      * @param array|null $contextlevels Context level names.
      * @param array|null $allowassign Shortnames allowed to assign.
      * @param array $permissions Map of capability => inherit|allow|prevent|prohibit.
-     * @param string $name Role name.
+     * @param string|null $name Role name; by default one of its own, as role names are unique.
      * @return string
      */
     private function preset(
@@ -67,11 +67,11 @@ final class role_manager_test extends advanced_testcase {
         ?array $contextlevels = null,
         ?array $allowassign = null,
         array $permissions = [],
-        string $name = 'Test role'
+        ?string $name = null
     ): string {
         $xml = '<?xml version="1.0" encoding="UTF-8"?><role>';
         $xml .= '<shortname>' . s($shortname) . '</shortname>';
-        $xml .= '<name>' . s($name) . '</name><description></description><archetype></archetype>';
+        $xml .= '<name>' . s($name ?? 'Test role ' . $shortname) . '</name><description></description><archetype></archetype>';
         if ($contextlevels !== null) {
             $xml .= '<contextlevels>';
             foreach ($contextlevels as $level) {
@@ -441,5 +441,88 @@ final class role_manager_test extends advanced_testcase {
         $this->assertCount(1, $events);
         $this->assertSame('After', $events[0]->other['name']);
         $this->assertEquals([CONTEXT_SYSTEM], array_values($events[0]->other['contextlevels']));
+    }
+
+    /**
+     * A preset whose name another role already has is refused, with a free name to use instead.
+     *
+     * Mirrors the name check of core's role form ({@see \core_role_define_role_table_advanced}).
+     *
+     * @return void
+     */
+    public function test_duplicate_role_name_is_refused_with_a_suggestion(): void {
+        global $DB;
+
+        create_role('Shared name', 'holder', '');
+        $manager = new role_manager();
+        $refused = function (callable $write, string $suggestion): void {
+            try {
+                $write();
+                $this->fail('A duplicate role name was written.');
+            } catch (moodle_exception $e) {
+                $this->assertSame('error:duplicate_role_name', $e->errorcode);
+                $this->assertSame('holder', $e->a->other);
+                $this->assertSame($suggestion, $e->a->suggestion);
+                $this->assertStringContainsString($suggestion, $e->getMessage());
+            }
+        };
+
+        // On create: nothing is written.
+        $create = fn() => $manager->create_role_from_xml($this->preset('newcomer', null, null, [], 'Shared name'));
+        $refused($create, 'Shared name (newcomer)');
+        $this->assertFalse($DB->record_exists('role', ['shortname' => 'newcomer']));
+
+        // The suggestion is itself free.
+        create_role('Shared name (newcomer)', 'squatter', '');
+        $refused($create, 'Shared name (newcomer) 2');
+
+        // On update: the role keeps its name.
+        $roleid = create_role('Own name', 'renamed', '');
+        $update = fn() => $manager->update_role_from_xml($roleid, $this->preset('renamed', null, null, [], 'Shared name'));
+        $refused($update, 'Shared name (renamed)');
+        $this->assertSame('Own name', $DB->get_field('role', 'name', ['id' => $roleid]));
+
+        // Control: a role keeps or takes a name nobody else has.
+        $manager->update_role_from_xml($roleid, $this->preset('renamed', null, null, [], 'Own name'));
+        $manager->update_role_from_xml($roleid, $this->preset('renamed', null, null, [], 'Fresh name'));
+        $this->assertSame('Fresh name', $DB->get_field('role', 'name', ['id' => $roleid]));
+        $manager->create_role_from_xml($this->preset('newcomer', null, null, [], 'Another name'));
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'newcomer']));
+    }
+
+    /**
+     * A new role is created only under the shortname its caller decided on, the one the allowlist checked.
+     *
+     * @return void
+     */
+    public function test_create_refuses_a_shortname_other_than_the_decided_one(): void {
+        global $DB;
+
+        $manager = new role_manager();
+        try {
+            $manager->create_role_from_xml($this->preset('realname'), 'checkedname');
+            $this->fail('A role was created under a shortname nobody checked.');
+        } catch (moodle_exception $e) {
+            $this->assertSame('error:shortname_mismatch', $e->errorcode);
+        }
+        $this->assertFalse($DB->record_exists('role', ['shortname' => 'realname']));
+
+        // Control: the decided shortname is created.
+        $manager->create_role_from_xml($this->preset('realname'), 'realname');
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'realname']));
+    }
+
+    /**
+     * A role name is kept on one line, so it cannot forge lines in the import log.
+     *
+     * @return void
+     */
+    public function test_role_name_is_one_line(): void {
+        global $DB;
+
+        $roleid = (new role_manager())->create_role_from_xml(
+            $this->preset('oneline', null, null, [], "  Reviewer\n   - manager [created]\r\n")
+        );
+        $this->assertSame('Reviewer - manager [created]', $DB->get_field('role', 'name', ['id' => $roleid]));
     }
 }

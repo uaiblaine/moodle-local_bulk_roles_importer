@@ -78,16 +78,27 @@ Importing a preset writes a role exactly as the file says, at the system context
 such as `student`, `guest` and `user` (Authenticated user) included. Whoever can change the files
 the import reads therefore decides what every user of the site may do:
 
-- **File upload:** only site administrators (`moodle/site:config`) can open the upload page.
+- **File upload:** only users holding both `moodle/site:config` and `moodle/role:manage` (as core's
+  role editor asks) can open the upload page and the plugin's settings.
 - **Git import:** anyone who can push to the configured branch, or who holds the token, changes the
   site's roles at the next scheduled run, with no confirmation. Treat that branch like the site's
   administrator accounts: protect it, require reviews, and give the token read access only.
+
+**Allowed roles** (in the plugin's settings) narrows what either source may write: list the
+shortnames of the roles an import may create or update, and a preset for any other role is skipped
+and logged. Leave the built-in roles out of the list to keep them out of the import's reach. An
+allowed role is still written as its preset says, capabilities and allow lists included, so a
+listed role can be given any capability or the right to assign any role. An empty list allows every
+role; a list in which no entry is a valid shortname allows none.
 
 A preset changes only the capabilities it names. Removing a capability from a preset does not
 remove it from the role; write it as `<inherit>` to remove the role's override. An element the
 preset leaves out (name, description, archetype, context levels, an allow list) keeps the role's
 current value; an empty element clears it. Name and description are cleaned as core's role form
-cleans them, and an archetype Moodle does not know is ignored.
+cleans them, and an archetype Moodle does not know is ignored. A role name another role already
+has is refused, as core's role form refuses it: the log names the other role and suggests a free
+name, and the preset is not imported until its name is changed. The scheduled task reports such a
+Git file as a failed run, so it stays visible until the branch is fixed.
 
 ### Limits ###
 
@@ -98,8 +109,8 @@ cleans them, and an archetype Moodle does not know is ignored.
   files are read in memory and nothing is unpacked to disk.
 - One import runs at a time on the whole site: the upload page waits ten seconds for a running
   import, then asks to try again; the scheduled task fails and Moodle retries it.
-- Two files of one import that define the same role shortname: the first one is applied and the
-  second one is reported as failed.
+- Two files of one import that define the same role shortname: one is applied and the other is
+  reported as failed; a Git file already applied and unchanged keeps the role.
 
 ### Data the plugin keeps ###
 
@@ -107,11 +118,11 @@ cleans them, and an archetype Moodle does not know is ignored.
   file path, the last applied blob ID and its commit time, the role it wrote and the roles its allow
   lists link to. It holds no personal data and is kept until the Git source changes, when it is
   emptied, or the plugin is uninstalled.
-- Plugin settings (`local_bulk_roles_importer/*`): the import source, the GitHub and GitLab URL,
-  project, branch, preset paths and access token, the last import time, and the Git source being
-  applied (`gitpendingsource`, `gitappliedsource`).
+- Plugin settings (`local_bulk_roles_importer/*`): the import source, the allowed roles, the GitHub
+  and GitLab URL, project, branch, preset paths and access token, the last import time, and the Git
+  source being applied (`gitpendingsource`, `gitappliedsource`).
 - Capabilities: the plugin defines none. The upload page and the settings require
-  `moodle/site:config`.
+  `moodle/site:config` and `moodle/role:manage`.
 - External services: the GitHub or GitLab API configured in the settings, from the scheduled task
   only. Requests carry the access token and the repository, branch and file paths; no user data.
 

@@ -31,6 +31,7 @@ $string['error:archive_too_large'] = 'The ZIP file is too large to import: it ma
 $string['error:cannot_obtain_roles'] = 'ERROR - cannot obtain roles';
 $string['error:cannot_read_file'] = 'could not read the file';
 $string['error:cannot_read_upload'] = 'The uploaded file could not be read.';
+$string['error:duplicate_role_name'] = 'The role name "{$a->name}" is already used by the role {$a->other}. Change the name in the preset, for example to "{$a->suggestion}", and import it again; until then this role is not imported.';
 $string['error:duplicate_shortname'] = 'another file of this import defines the same role; each role must come from one file';
 $string['error:extract_failed'] = 'The ZIP file could not be extracted.';
 $string['error:file_failed'] = 'FAILED - {$a->file}: {$a->reason}';
@@ -72,6 +73,8 @@ $string['header:gitlabinfo'] = 'Enter Gitlab info data to import roles from repo
 
 $string['import:runsuccesslogheader'] = 'Import log';
 
+$string['label:allowedroles'] = 'Allowed roles';
+$string['label:allowedrolesdescription'] = 'Shortnames of the roles an import may create or update, one per line or separated by commas, for example editingteacher or customreviewer. A preset for any other role is skipped and the log says so. Applies to file uploads and to the Git import. Leave empty to allow every role, the core ones included.';
 $string['label:filesource'] = 'Select file';
 $string['label:filesource_help'] = 'Select the file with role files to import.';
 $string['label:githubmain'] = 'Main branch';
@@ -106,6 +109,7 @@ $string['log:allows_linked'] = '[created, allow lists linked]';
 $string['log:import_roles'] = 'IMPORT ROLES FROM SOURCE: {$a}';
 $string['log:lastimport_kept'] = 'Some roles failed, so the last import time was not updated. Changed roles will be processed again on the next run.';
 $string['log:role_created'] = '- {$a} [created]';
+$string['log:role_not_allowed'] = '- {$a} [skipped: not in the allowed roles]';
 $string['log:rolled_back'] = '[changes rolled back]';
 $string['log:summary'] = 'Created: {$a->created}, updated: {$a->updated}, unchanged: {$a->unchanged}, failed: {$a->failed}';
 $string['log:updated'] = '[updated]';

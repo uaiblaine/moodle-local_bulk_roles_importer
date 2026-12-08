@@ -25,6 +25,7 @@
  */
 
 use local_bulk_roles_importer\form\importfromfile_form;
+use local_bulk_roles_importer\local\access;
 use local_bulk_roles_importer\roles_importer;
 
 require_once(__DIR__ . '/../../config.php');
@@ -32,7 +33,7 @@ require_once($CFG->libdir . '/adminlib.php');
 
 // Check permissions.
 require_login(null, false);
-require_capability('moodle/site:config', context_system::instance());
+access::require_manage();
 
 admin_externalpage_setup('local_bulk_roles_importer_settings_file');
 
