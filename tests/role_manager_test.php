@@ -291,9 +291,10 @@ final class role_manager_test extends advanced_testcase {
              *
              * @param int $roleid
              * @param array $permissions
+             * @param bool $resetomitted
              * @return void
              */
-            protected function update_permissions(int $roleid, array $permissions): void {
+            protected function update_permissions(int $roleid, array $permissions, bool $resetomitted = false): void {
                 throw new \coding_exception('boom');
             }
         };
@@ -524,5 +525,67 @@ final class role_manager_test extends advanced_testcase {
             $this->preset('oneline', null, null, [], "  Reviewer\n   - manager [created]\r\n")
         );
         $this->assertSame('Reviewer - manager [created]', $DB->get_field('role', 'name', ['id' => $roleid]));
+    }
+
+    /**
+     * With "Capabilities the preset leaves out" set to inherit, an update removes every system override
+     * the preset does not name, as core's role editor does when it applies a preset.
+     *
+     * @return void
+     */
+    public function test_omitted_capabilities_are_reset_when_configured(): void {
+        global $DB;
+
+        $context = \context_system::instance();
+        $update = function (string $mode, ?array $permissions) use ($context): int {
+            $shortname = 'reset' . strtolower(random_string(8));
+            $roleid = create_role('Role ' . $shortname, $shortname, '');
+            assign_capability('moodle/site:viewreports', CAP_ALLOW, $roleid, $context);
+            assign_capability('moodle/course:view', CAP_PROHIBIT, $roleid, $context);
+            set_config('omittedcapabilities', $mode, 'local_bulk_roles_importer');
+            $xml = $permissions === null
+                ? '<?xml version="1.0" encoding="UTF-8"?><role><shortname>' . $shortname . '</shortname></role>'
+                : $this->preset($shortname, null, null, $permissions, 'Role ' . $shortname);
+            (new role_manager())->update_role_from_xml($roleid, $xml);
+            return $roleid;
+        };
+        $caps = fn(int $roleid): array => $DB->get_records_menu(
+            'role_capabilities',
+            ['roleid' => $roleid, 'contextid' => $context->id],
+            'capability',
+            'capability, permission'
+        );
+
+        // Inherit: only what the preset names stays.
+        $roleid = $update('inherit', ['moodle/site:viewreports' => 'allow']);
+        $this->assertSame(['moodle/site:viewreports' => (string)CAP_ALLOW], $caps($roleid));
+
+        // Inherit, with an override left behind by a capability no longer defined: the update still
+        // succeeds and leaves that row to core's capabilities cleanup.
+        $shortname = 'orphan' . strtolower(random_string(8));
+        $roleid = create_role('Role ' . $shortname, $shortname, '');
+        assign_capability('moodle/site:viewreports', CAP_ALLOW, $roleid, $context);
+        $DB->insert_record('role_capabilities', (object)[
+            'contextid' => $context->id,
+            'roleid' => $roleid,
+            'capability' => 'local/bulkrolesgone:view',
+            'permission' => CAP_ALLOW,
+            'timemodified' => time(),
+            'modifierid' => 0,
+        ]);
+        set_config('omittedcapabilities', 'inherit', 'local_bulk_roles_importer');
+        (new role_manager())->update_role_from_xml($roleid, $this->preset($shortname, null, null, [], 'Role ' . $shortname));
+        $this->assertSame(['local/bulkrolesgone:view' => (string)CAP_ALLOW], $caps($roleid));
+
+        // Inherit, but the preset has no permissions section: nothing is removed.
+        $roleid = $update('inherit', null);
+        $this->assertCount(2, $caps($roleid));
+
+        // Control: keep (the default) leaves the omitted override in place.
+        $roleid = $update('keep', ['moodle/site:viewreports' => 'allow']);
+        $this->assertCount(2, $caps($roleid));
+        unset_config('omittedcapabilities', 'local_bulk_roles_importer');
+        $roleid = $update('', ['moodle/site:viewreports' => 'allow']);
+        $this->assertCount(2, $caps($roleid));
     }
 }

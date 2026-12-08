@@ -76,6 +76,15 @@ abstract class gitprovider_api implements gitprovider_api_interface {
     /** @var int[] HTTP statuses that carry a Location to follow. */
     protected const REDIRECT_CODES = [301, 302, 303, 307, 308];
 
+    /** @var int Most role files one import may select, as a ZIP upload may hold. */
+    protected const MAX_FILES = 1000;
+
+    /** @var int Most bytes one role file may hold; a role with every capability is far smaller. */
+    protected const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+    /** @var int Most bytes all the role files of one import may hold together, as a ZIP upload may. */
+    protected const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+
     /**
      * Construct method.
      */
@@ -551,7 +560,18 @@ abstract class gitprovider_api implements gitprovider_api_interface {
         $head = $this->get_head();
         $roles = [];
 
-        foreach ($this->select_preset_files($this->get_files(), $paths) as $file) {
+        // Every file read is held until the import writes, so the run is bounded before it starts
+        // and stops, before any role is written, once the files read hold too many bytes.
+        $files = $this->select_preset_files($this->get_files(), $paths);
+        if (count($files) > static::MAX_FILES) {
+            throw new provider_exception('error:git_too_many_files', (object)[
+                'count' => count($files),
+                'max' => static::MAX_FILES,
+            ]);
+        }
+        $bytes = 0;
+
+        foreach ($files as $file) {
             $path = $file->path;
             $source = (object)[
                 'provider' => $this->get_provider_name(),
@@ -567,10 +587,21 @@ abstract class gitprovider_api implements gitprovider_api_interface {
             } else {
                 try {
                     $xml = $this->get_file_content($head->sha, $path);
+                    if (strlen($xml) > static::MAX_FILE_BYTES) {
+                        throw new provider_exception('error:git_file_too_large', (object)[
+                            'path' => $path,
+                            'size' => display_size(static::MAX_FILE_BYTES),
+                        ]);
+                    }
                     $role = $this->process_role_file_from_string($xml, $path, $head->time);
                 } catch (provider_exception $e) {
                     // Report this file and continue; the importer fails the run afterwards.
                     $role = (object)['invalid' => true, 'fetcherror' => $e->getMessage()];
+                    $xml = '';
+                }
+                $bytes += strlen($xml);
+                if ($bytes > static::MAX_TOTAL_BYTES) {
+                    throw new provider_exception('error:git_too_large', display_size(static::MAX_TOTAL_BYTES));
                 }
             }
             $role->filename = $path;

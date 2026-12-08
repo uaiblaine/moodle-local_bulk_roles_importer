@@ -109,6 +109,13 @@ settings.php, settings/                admin settings (Users > Permissions)
   either source writes; an allowed role is still written as its file says.
 - **A role name another role has is refused before any write** (`role_manager::require_free_role_name()`),
   mirroring core's role form check; a Git file refused for it counts as a failed run on purpose.
+- **Resetting omitted capabilities needs the section, not the array**: `parse_preset()` returns
+  `permissions => []` for an empty section and for none, so `role_manager::has_permissions_section()`
+  finds `/role/permissions` the way core's parser does; no section, no reset. Only updates reset:
+  `create_role()` writes no override.
+- **Git import bounds** (`gitprovider_api::MAX_FILES`, `MAX_FILE_BYTES`, `MAX_TOTAL_BYTES`) match the
+  ZIP upload's; the count and the total throw out of `get_roles()` before the importer writes, an
+  oversize file is a per-file `fetcherror`. Tests shrink them in an anonymous subclass.
 - **Every door asks `local\access`**: a new page or settings page calls it (pinned by
   `tests/local/access_test.php`).
 

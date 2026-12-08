@@ -34,6 +34,9 @@ $string['error:duplicate_role_name'] = 'O nome de papel "{$a->name}" já é usad
 $string['error:duplicate_shortname'] = 'outro arquivo desta importação define o mesmo papel; cada papel deve vir de um único arquivo';
 $string['error:extract_failed'] = 'Não foi possível extrair o arquivo ZIP.';
 $string['error:file_failed'] = 'FALHOU - {$a->file}: {$a->reason}';
+$string['error:git_file_too_large'] = '{$a->path} tem mais de {$a->size}, o máximo de um arquivo de papel';
+$string['error:git_too_large'] = 'A importação pelo Git parou antes de gravar qualquer papel: os arquivos de papel lidos somam mais de {$a}, o máximo que uma importação lê.';
+$string['error:git_too_many_files'] = 'A importação pelo Git parou antes de gravar qualquer papel: {$a->count} arquivos de papel correspondem, e uma importação lê no máximo {$a->max}. Restrinja a configuração "Caminhos das predefinições de papel".';
 $string['error:import_incomplete'] = 'Importação de papéis do Git incompleta: {$a} arquivo(s) de papel não puderam ser obtidos ou aplicados.';
 $string['error:import_running'] = 'Outra importação de papéis está em andamento. Tente novamente quando ela terminar.';
 $string['error:incorrect_format_file'] = 'Formato incorreto no arquivo: {$a}';
@@ -91,6 +94,22 @@ Você pode criar um token de acesso pessoal em https://docs.gitlab.com/user/prof
 ou um token de acesso de projeto em https://docs.gitlab.com/user/project/settings/project_access_tokens/#create-a-project-access-token';
 $string['label:gitlaburl'] = 'URL do GitLab';
 $string['label:gitlaburl_help'] = 'A URL base da instância do GitLab, por exemplo https://gitlab.com. O token de acesso só é enviado por https e nunca segue um redirecionamento para outro servidor.';
+$string['label:omittedcapabilities'] = 'Capacidades que a predefinição omite';
+$string['label:omittedcapabilities_inherit'] = 'Voltar para herdar';
+$string['label:omittedcapabilities_keep'] = 'Manter o valor do papel';
+$string['label:omittedcapabilitiesdescription'] = 'O que uma importação faz, ao atualizar um papel, com uma capacidade que o papel sobrescreve mas que a seção de permissões da predefinição não cita.
+
+* **Manter o valor do papel**: a sobrescrita fica. Para removê-la, liste a capacidade como inherit na seção de permissões da predefinição.
+* **Voltar para herdar**: a sobrescrita é removida, e o papel fica exatamente com as capacidades que a predefinição cita, como faz o editor de papéis do Moodle ao aplicar uma predefinição.
+
+Quando usar cada uma:
+
+* As predefinições citam só as capacidades que mudam, e outras sobrescritas são feitas à mão no site: **Manter o valor do papel**.
+* As predefinições são exportadas de um site de referência e são a definição completa de cada papel: **Voltar para herdar**.
+
+**Exemplo**: um papel permite moodle/site:viewreports e a nova predefinição não a cita mais. Com **Voltar para herdar** a importação remove essa sobrescrita; com **Manter o valor do papel** o papel continua a permiti-la.
+
+Uma predefinição sem seção de permissões não muda nenhuma capacidade com qualquer das opções; com **Voltar para herdar**, uma seção de permissões vazia remove todas as sobrescritas. Vale para o envio de arquivos e para a importação pelo Git, e só para sobrescritas no contexto do sistema.';
 $string['label:preset_paths'] = 'Caminhos das predefinições de papel';
 $string['label:preset_paths_help'] = 'Informe uma pasta ou um caminho de arquivo XML relativo ao repositório por linha, por exemplo roles/moodle-5 ou roles/teacher.xml. Os caminhos de pastas incluem as subpastas. Deixe vazio para importar todos os arquivos XML do branch.';
 $string['label:rolesretrievalsource'] = 'Fonte da importação de papéis';

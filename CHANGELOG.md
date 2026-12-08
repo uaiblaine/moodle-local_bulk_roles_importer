@@ -12,6 +12,15 @@
 - A preset whose role name another role already has is refused, as core's role form refuses it;
   the log names the other role and suggests a free name, on the upload page and in the scheduled
   task's output. A role name is kept on one line, so it cannot add lines to the import log.
+- A Git import reads at most 1,000 role files, each at most 2 MB, and 64 MB in all; past any of
+  these the run stops before writing a role (an oversize file is reported as failed).
+
+### Added
+
+- New setting **Capabilities the preset omits**: **Keep the role's value** (default, as before) or
+  **Reset to inherit**, which makes an update remove the role's system-context overrides of the
+  capabilities its preset's permissions section does not name. A preset without that section
+  changes no capability either way.
 
 ## [1.1.0+uai.1] - 2026-12-08
 
