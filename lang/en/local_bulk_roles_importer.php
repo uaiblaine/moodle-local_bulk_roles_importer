@@ -35,6 +35,9 @@ $string['error:duplicate_role_name'] = 'The role name "{$a->name}" is already us
 $string['error:duplicate_shortname'] = 'another file of this import defines the same role; each role must come from one file';
 $string['error:extract_failed'] = 'The ZIP file could not be extracted.';
 $string['error:file_failed'] = 'FAILED - {$a->file}: {$a->reason}';
+$string['error:git_file_too_large'] = '{$a->path} is larger than {$a->size}, the most one role file may hold';
+$string['error:git_too_large'] = 'The Git import stopped before writing any role: the role files read hold more than {$a}, the most one import may read.';
+$string['error:git_too_many_files'] = 'The Git import stopped before writing any role: {$a->count} role files matched, and one import reads at most {$a->max}. Narrow the "Role preset paths" setting.';
 $string['error:import_incomplete'] = 'Git role import incomplete: {$a} role file(s) could not be fetched or applied.';
 $string['error:import_running'] = 'Another role import is running. Try again when it has finished.';
 $string['error:incorrect_format_file'] = 'Incorrect format in file: {$a}';
@@ -96,6 +99,22 @@ You can create a personal access token at https://docs.gitlab.com/user/profile/p
 or a project access token at https://docs.gitlab.com/user/project/settings/project_access_tokens/#create-a-project-access-token';
 $string['label:gitlaburl'] = 'Gitlab URL';
 $string['label:gitlaburl_help'] = 'The base URL of the GitLab instance, for example https://gitlab.com. The access token is only sent over https and never follows a redirect to another server.';
+$string['label:omittedcapabilities'] = 'Capabilities the preset omits';
+$string['label:omittedcapabilities_inherit'] = 'Reset to inherit';
+$string['label:omittedcapabilities_keep'] = 'Keep the role\'s value';
+$string['label:omittedcapabilitiesdescription'] = 'What an import does to a capability the role overrides but the preset\'s permissions section does not name, when it updates a role.
+
+* **Keep the role\'s value**: the override stays. To remove one, list the capability as inherit in the preset\'s permissions section.
+* **Reset to inherit**: the override is removed, so the role ends with exactly the capabilities the preset names, as core\'s role editor does when it applies a preset.
+
+When to use each one:
+
+* The presets name only the capabilities they change, and other overrides are set by hand on the site: **Keep the role\'s value**.
+* The presets are exported from a reference site and are the whole definition of each role: **Reset to inherit**.
+
+**Example**: a role allows moodle/site:viewreports and the new preset no longer names it. With **Reset to inherit** the import removes that override; with **Keep the role\'s value** the role still allows it.
+
+A preset with no permissions section changes no capability with either option; with **Reset to inherit**, an empty permissions section removes every override. Applies to file uploads and to the Git import, and only to overrides in the system context.';
 $string['label:preset_paths'] = 'Role preset paths';
 $string['label:preset_paths_help'] = 'Enter one repository-relative folder or XML file path per line, for example roles/moodle-5 or roles/teacher.xml. Folder paths include subfolders. Leave empty to import all XML files on the branch.';
 $string['label:rolesretrievalsource'] = 'Role import source';

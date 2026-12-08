@@ -315,7 +315,9 @@ class role_manager {
      *
      * All changes run in one transaction. Name, description, archetype, context levels and allow
      * lists are only changed when their XML element is present, as core's role form applies a preset;
-     * an empty element clears them.
+     * an empty element clears them. A capability the permissions section omits keeps its override
+     * unless the "Capabilities the preset omits" setting says to reset it; a preset with no permissions
+     * section changes no capability either way.
      *
      * @param int $roleid Moodle role id.
      * @param string $xml Role definition xml.
@@ -328,12 +330,13 @@ class role_manager {
         $preset = ($allowlists ?? []) + $this->parse_and_validate_preset($xml);
         $this->validate_target_role($roleid, $preset['shortname']);
         $this->require_free_role_name($preset, $roleid);
+        $resetomitted = self::resets_omitted_capabilities() && self::has_permissions_section($xml);
 
-        $this->run_in_transaction(function () use ($roleid, $preset): void {
+        $this->run_in_transaction(function () use ($roleid, $preset, $resetomitted): void {
             $this->update_role_info($roleid, $preset);
             $this->update_contextlevels($roleid, $preset['contextlevels'] ?? null);
             $this->apply_allows($roleid, $preset);
-            $this->update_permissions($roleid, $preset['permissions'] ?? []);
+            $this->update_permissions($roleid, $preset['permissions'] ?? [], $resetomitted);
             $this->trigger_role_updated($roleid);
         });
     }
@@ -545,16 +548,57 @@ class role_manager {
     }
 
     /**
+     * Whether the site resets the overrides of capabilities a preset omits.
+     *
+     * Only the stored value 'inherit' resets; an unset, empty or unknown value keeps the overrides,
+     * the behaviour before the setting existed.
+     *
+     * @return bool
+     */
+    protected static function resets_omitted_capabilities(): bool {
+        return get_config('local_bulk_roles_importer', 'omittedcapabilities') === 'inherit';
+    }
+
+    /**
+     * Whether a preset has the permissions section core's parser reads.
+     *
+     * core_role_preset::parse_preset() returns an empty permissions array both for an empty section and
+     * for none, so the section is looked up here the way that parser finds it (the node whose path is
+     * exactly /role/permissions). A preset that cannot be read counts as having none, so nothing is reset.
+     *
+     * @param string $xml Role definition xml.
+     * @return bool
+     */
+    protected static function has_permissions_section(string $xml): bool {
+        $dom = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        $loaded = $dom->loadXML($xml);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        if (!$loaded) {
+            return false;
+        }
+        foreach ($dom->getElementsByTagName('permissions') as $node) {
+            if ($node->getNodePath() === '/role/permissions') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Update permissions for selected role.
      *
      * @param int $roleid Moodle role id.
      * @param array $permissions Array of permissions.
+     * @param bool $resetomitted Also remove the role's system-context overrides of capabilities
+     *     $permissions does not name, as core's role editor does when it applies a preset.
      *
      * @return void
      * @throws coding_exception
      * @throws dml_exception
      */
-    protected function update_permissions(int $roleid, array $permissions): void {
+    protected function update_permissions(int $roleid, array $permissions, bool $resetomitted = false): void {
         global $DB;
 
         // Get all defined capabilities in Moodle.
@@ -588,6 +632,16 @@ class role_manager {
 
             if (!$rolehascap || (int)$rolescaps[$capability] !== $submittedvalue) {
                 assign_capability($capability, $submittedvalue, $roleid, $context, true);
+            }
+        }
+
+        if ($resetomitted) {
+            foreach (array_keys($rolescaps) as $capability) {
+                // A row of a capability no longer defined is core's capabilities cleanup's to remove:
+                // unassign_capability() throws for it, which would fail this role on every import.
+                if (!array_key_exists($capability, $permissions) && array_key_exists($capability, $definedcapabilities)) {
+                    unassign_capability($capability, $roleid, $context->id);
+                }
             }
         }
     }

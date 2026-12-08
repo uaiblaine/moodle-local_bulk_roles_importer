@@ -91,8 +91,14 @@ allowed role is still written as its preset says, capabilities and allow lists i
 listed role can be given any capability or the right to assign any role. An empty list allows every
 role; a list in which no entry is a valid shortname allows none.
 
-A preset changes only the capabilities it names. Removing a capability from a preset does not
-remove it from the role; write it as `<inherit>` to remove the role's override. An element the
+By default a preset changes only the capabilities it names: removing a capability from a preset
+does not remove it from the role; write it as `<inherit>` to remove the role's override. The
+setting **Capabilities the preset omits** changes that: with **Reset to inherit**, an update also
+removes the role's system-context overrides of every capability the preset's permissions section
+does not name, so the role ends with exactly the preset's capabilities, as core's role editor does
+when it applies a preset; an empty permissions section then removes every override, and so does
+one whose capabilities this site does not define. A preset with no permissions section changes no
+capability with either option. An element the
 preset leaves out (name, description, archetype, context levels, an allow list) keeps the role's
 current value; an empty element clears it. Name and description are cleaned as core's role form
 cleans them, and an archetype Moodle does not know is ignored. A role name another role already
@@ -105,6 +111,10 @@ Git file as a failed run, so it stays visible until the branch is fixed.
 - Git requests go to the configured URL over https only (an `http://` URL is asked over https), and
   a redirect is followed only within that URL's server, at most three times, so the token is never
   sent elsewhere. Each request may take 60 seconds and return 32 MB.
+- A Git import reads at most 1,000 role files, each at most 2 MB, and at most 64 MB in all. More
+  files than that stop the run before anything is read; a larger file is reported as failed; the
+  run stops before writing any role once the files read pass 64 MB. Narrow "Role preset paths" to
+  fit a larger repository.
 - A ZIP upload may hold 1,000 files and 64 MB of role presets, counted as they unpack; its XML
   files are read in memory and nothing is unpacked to disk.
 - One import runs at a time on the whole site: the upload page waits ten seconds for a running

@@ -51,6 +51,18 @@ $settingsmain->add(new admin_setting_configtextarea(
     PARAM_TEXT
 ));
 
+// What an update does to an override the preset's permissions section omits; keep is the behaviour before the setting.
+$settingsmain->add(new admin_setting_configselect(
+    'local_bulk_roles_importer/omittedcapabilities',
+    new lang_string('label:omittedcapabilities', 'local_bulk_roles_importer'),
+    new lang_string('label:omittedcapabilitiesdescription', 'local_bulk_roles_importer'),
+    'keep',
+    [
+        'keep' => new lang_string('label:omittedcapabilities_keep', 'local_bulk_roles_importer'),
+        'inherit' => new lang_string('label:omittedcapabilities_inherit', 'local_bulk_roles_importer'),
+    ]
+));
+
 // Scheduled task external settings link.
 $taskurl = new moodle_url('/admin/tool/task/scheduledtasks.php', [
     'action' => 'edit',

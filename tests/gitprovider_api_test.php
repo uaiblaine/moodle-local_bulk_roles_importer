@@ -561,4 +561,89 @@ final class gitprovider_api_test extends advanced_testcase {
         $this->assertSame(0, $abort(null, 0, 32 * 1024 * 1024));
         $this->assertSame(1, $abort(null, 0, 32 * 1024 * 1024 + 1));
     }
+
+    /**
+     * A Git import is bounded in files, bytes per file and bytes in all, before any role is written.
+     *
+     * The limits are lowered by a subclass so each case sits one step over a bound, beside a control
+     * inside them.
+     *
+     * @return void
+     */
+    public function test_git_import_is_bounded(): void {
+        $this->github([]);
+        $responses = function (array $sizes): array {
+            $tree = [];
+            $responses = $this->github_head();
+            foreach ($sizes as $name => $size) {
+                $tree[] = ['path' => "roles/{$name}.xml", 'type' => 'blob', 'sha' => $name];
+                $xml = '<role><shortname>' . $name . '</shortname></role>';
+                $responses[self::GH . "/contents/roles/{$name}.xml?ref=head1"] = [200, [
+                    'type' => 'file', 'encoding' => 'base64',
+                    'content' => base64_encode($xml . str_repeat(' ', $size - strlen($xml))),
+                ]];
+            }
+            $responses[self::GH . '/git/trees/tree1?recursive=1'] = [200, ['tree' => $tree]];
+            return $responses;
+        };
+        $api = fn(array $responses): github_api => new class ($responses) extends github_api {
+            /** @var int Lowered file limit. */
+            protected const MAX_FILES = 3;
+            /** @var int Lowered per-file limit. */
+            protected const MAX_FILE_BYTES = 200;
+            /** @var int Lowered total limit. */
+            protected const MAX_TOTAL_BYTES = 400;
+            /** @var array Requested URLs. */
+            public array $requested = [];
+            /** @var array Responses. */
+            private array $responses;
+
+            /**
+             * Constructor.
+             *
+             * @param array $responses
+             */
+            public function __construct(array $responses) {
+                $this->responses = $responses;
+                parent::__construct();
+            }
+
+            /**
+             * Fake transport.
+             *
+             * @param string $url
+             * @return \stdClass
+             */
+            protected function http_get(string $url): \stdClass {
+                $this->requested[] = $url;
+                [$status, $body] = $this->responses[$url] ?? [404, ['message' => 'Not Found']];
+                return (object)['status' => $status, 'body' => json_encode($body), 'error' => '', 'location' => ''];
+            }
+        };
+        $refused = function (array $sizes, string $errorcode) use ($api, $responses): github_api {
+            $git = $api($responses($sizes));
+            try {
+                $git->get_roles();
+                $this->fail("An import over a limit was read: {$errorcode}");
+            } catch (provider_exception $e) {
+                $this->assertSame($errorcode, $e->errorcode);
+            }
+            return $git;
+        };
+
+        // Four files, one over the file limit: refused before any file is downloaded.
+        $git = $refused(['a' => 100, 'b' => 100, 'c' => 100, 'd' => 100], 'error:git_too_many_files');
+        $this->assertCount(2, $git->requested);
+        // Three files whose bytes add up to more than the total limit.
+        $refused(['a' => 150, 'b' => 150, 'c' => 150], 'error:git_too_large');
+
+        // A file over the per-file limit fails alone; the others are read.
+        $roles = $api($responses(['a' => 100, 'big' => 201, 'c' => 100]))->get_roles();
+        $this->assertSame([false, true, false], array_map(fn($role) => !empty($role->invalid), $roles));
+        $this->assertStringContainsString('roles/big.xml', $roles[1]->fetcherror);
+
+        // Control: three files inside every limit are read.
+        $roles = $api($responses(['a' => 200, 'b' => 100, 'c' => 100]))->get_roles();
+        $this->assertSame(['a', 'b', 'c'], array_column(array_map(fn($role) => (array)$role, $roles), 'shortname'));
+    }
 }
