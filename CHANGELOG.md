@@ -4,6 +4,25 @@
 
 ### Security
 
+- Git requests verify the server's TLS certificate (core's `\curl` does not unless asked), so the
+  token and the presets cannot be intercepted by a server presenting any certificate.
+- No placeholder repository: the project settings default to empty, an empty project imports
+  nothing, and the upgrade clears a project still set to `moodle/template-01/roles`.
+- The GitHub and GitLab tokens are stored encrypted (`admin_setting_encryptedpassword`) and never
+  sent back to the browser; the upgrade encrypts tokens stored in clear.
+- GitHub's folder-by-folder walk of a truncated tree is bounded in depth (64) and listings (500),
+  refuses a cycle, and skips folders outside the preset paths.
+- A role file is fetched under a 2 MB cap (a body announced as larger is aborted at once), and a run
+  stops after 20 files that could not be downloaded.
+- The API URL must be a plain https URL; a redirect whose Location has whitespace is not followed;
+  error messages name the endpoint without its query string and report a URL the site blocks.
+- Every import log message and Git error is one line without control characters, including C1
+  controls, Unicode line separators and bidirectional overrides.
+- Uploads: 2 MB per role file, alone or in a ZIP; ZIP entries are read by position, so two entries
+  with one name are both read; the form offers at most 64 MB.
+- A preset with a document type is not read; every XML parser of the plugin uses `LIBXML_NONET`; a
+  shortname in a CDATA section is read as core reads it.
+
 - The upload page and the plugin's settings need `moodle/role:manage` as well as
   `moodle/site:config`, as core's role editor does.
 - New setting **Allowed roles**: the shortnames an import may create or update, from a file or

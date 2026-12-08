@@ -81,6 +81,8 @@ final class gitprovider_api_test extends advanced_testcase {
         return new class ($responses) extends github_api {
             /** @var array Requested URLs. */
             public array $requested = [];
+            /** @var array Byte cap of each request, by URL. */
+            public array $maxbytes = [];
             /** @var array Responses. */
             private array $responses;
 
@@ -98,10 +100,12 @@ final class gitprovider_api_test extends advanced_testcase {
              * Fake transport.
              *
              * @param string $url
+             * @param int $maxbytes
              * @return \stdClass
              */
-            protected function http_get(string $url): \stdClass {
+            protected function http_get(string $url, int $maxbytes = 0): \stdClass {
                 $this->requested[] = $url;
+                $this->maxbytes[$url] = $maxbytes;
                 [$status, $body, $location] = ($this->responses[$url] ?? [404, ['message' => 'Not Found']]) + [2 => ''];
                 $body = is_string($body) ? $body : json_encode($body);
                 return (object)['status' => $status, 'body' => $body, 'error' => '', 'location' => $location];
@@ -114,17 +118,20 @@ final class gitprovider_api_test extends advanced_testcase {
      *
      * @param array $responses Map of URL => [status, body, location]; arrays are JSON encoded.
      * @param string $branch Configured branch.
+     * @param string $project Configured project.
      * @return gitlab_api
      */
-    private function gitlab(array $responses, string $branch = 'main'): gitlab_api {
+    private function gitlab(array $responses, string $branch = 'main', string $project = 'group/sub/roles'): gitlab_api {
         set_config('gitlaburl', 'https://gitlab.example.test', 'local_bulk_roles_importer');
         set_config('gitlabtoken', 'secret-token', 'local_bulk_roles_importer');
-        set_config('gitlabproject', 'group/sub/roles', 'local_bulk_roles_importer');
+        set_config('gitlabproject', $project, 'local_bulk_roles_importer');
         set_config('gitlabmain', $branch, 'local_bulk_roles_importer');
 
         return new class ($responses) extends gitlab_api {
             /** @var array Requested URLs. */
             public array $requested = [];
+            /** @var array Byte cap of each request, by URL. */
+            public array $maxbytes = [];
             /** @var array Responses. */
             private array $responses;
 
@@ -142,10 +149,12 @@ final class gitprovider_api_test extends advanced_testcase {
              * Fake transport.
              *
              * @param string $url
+             * @param int $maxbytes
              * @return \stdClass
              */
-            protected function http_get(string $url): \stdClass {
+            protected function http_get(string $url, int $maxbytes = 0): \stdClass {
                 $this->requested[] = $url;
+                $this->maxbytes[$url] = $maxbytes;
                 [$status, $body, $location] = ($this->responses[$url] ?? [404, ['message' => '404 Not Found']]) + [2 => ''];
                 $body = is_string($body) ? $body : json_encode($body);
                 return (object)['status' => $status, 'body' => $body, 'error' => '', 'location' => $location];
@@ -544,22 +553,330 @@ final class gitprovider_api_test extends advanced_testcase {
             /**
              * Expose the request options.
              *
+             * @param int $maxbytes
+             * @param bool $toolarge
              * @return array
              */
-            public function options(): array {
-                return $this->curl_options();
+            public function options(int $maxbytes, bool &$toolarge): array {
+                return $this->curl_options($maxbytes, $toolarge);
             }
         };
-        $options = $api->options();
+        $toolarge = false;
+        $options = $api->options(100, $toolarge);
 
+        // Core's \curl does not check the server's certificate unless asked.
+        $this->assertTrue($options['CURLOPT_SSL_VERIFYPEER']);
+        $this->assertSame(2, $options['CURLOPT_SSL_VERIFYHOST']);
         $this->assertSame(0, $options['CURLOPT_FOLLOWLOCATION']);
         $this->assertGreaterThan(0, $options['CURLOPT_TIMEOUT']);
         $this->assertGreaterThan(0, $options['CURLOPT_CONNECTTIMEOUT']);
         $this->assertSame('identity', $options['CURLOPT_ENCODING']);
         $this->assertFalse($options['CURLOPT_NOPROGRESS']);
         $abort = $options['CURLOPT_PROGRESSFUNCTION'];
-        $this->assertSame(0, $abort(null, 0, 32 * 1024 * 1024));
-        $this->assertSame(1, $abort(null, 0, 32 * 1024 * 1024 + 1));
+        $this->assertSame(0, $abort(null, 100, 100));
+        $this->assertFalse($toolarge);
+        // A body that arrives over the cap, or that announces one, is aborted at once.
+        $this->assertSame(1, $abort(null, 0, 101));
+        $this->assertTrue($toolarge);
+        $toolarge = false;
+        $this->assertSame(1, $abort(null, 101, 0));
+        $this->assertTrue($toolarge);
+    }
+
+    /**
+     * A role file is fetched under the per-file cap, a listing under the general one.
+     *
+     * @return void
+     */
+    public function test_file_fetches_are_capped_per_file(): void {
+        // A redirect within the origin keeps the cap on its next hop.
+        $raw = self::GL . '/repository/files/roles%2Fa.xml/raw?ref=abc';
+        $moved = 'https://gitlab.example.test/blobs/a.xml';
+        $gitlab = $this->gitlab([$raw => [302, '', $moved], $moved => [200, '<role/>']]);
+        $this->assertSame('<role/>', $gitlab->get_file_content('abc', 'roles/a.xml'));
+        $this->assertSame([$raw => 2 * 1024 * 1024, $moved => 2 * 1024 * 1024], $gitlab->maxbytes);
+
+        $github = $this->github($this->github_head() + [self::GH . '/contents/roles/a.xml?ref=head1' => [200, [
+            'type' => 'file', 'encoding' => 'base64', 'content' => base64_encode('<role/>'),
+        ]]]);
+        $github->get_file_content('head1', 'roles/a.xml');
+        $github->get_head();
+        // Base64 inside a JSON envelope: four bytes for three, plus room for the envelope.
+        $envelope = (int)ceil(2 * 1024 * 1024 * 4 / 3) + 65536;
+        $this->assertSame($envelope, $github->maxbytes[self::GH . '/contents/roles/a.xml?ref=head1']);
+        $this->assertSame(32 * 1024 * 1024, $github->maxbytes[self::GH . '/commits?sha=main&per_page=1']);
+    }
+
+    /**
+     * No repository configured means no request: the placeholder repository of older releases is gone.
+     *
+     * @return void
+     */
+    public function test_a_repository_must_be_configured(): void {
+        foreach (['github', 'gitlab'] as $provider) {
+            $api = ($provider === 'github') ? $this->github([], '') : $this->gitlab([], 'main', '');
+            $this->assertSame('', $api->get_project());
+            try {
+                $api->get_roles();
+                $this->fail("{$provider}: an import ran without a repository");
+            } catch (provider_exception $e) {
+                $this->assertSame('error:provider_config', $e->errorcode, $provider);
+            }
+            $this->assertSame([], $api->requested, $provider);
+        }
+    }
+
+    /**
+     * The token is stored encrypted and sent decrypted; one that cannot be decrypted is never sent.
+     *
+     * @return void
+     */
+    public function test_token_is_decrypted_before_it_is_sent(): void {
+        $headers = function (string $stored): array {
+            set_config('githuburl', 'https://api.example.test/', 'local_bulk_roles_importer');
+            set_config('githubproject', 'owner/repo', 'local_bulk_roles_importer');
+            set_config('githubtoken', $stored, 'local_bulk_roles_importer');
+            $api = new class extends github_api {
+                /**
+                 * Expose the request headers.
+                 *
+                 * @return array
+                 */
+                public function headers(): array {
+                    return $this->get_headers();
+                }
+            };
+            return $api->headers();
+        };
+
+        $this->assertContains('Authorization: Bearer ghp_stored', $headers(\core\encryption::encrypt('ghp_stored')));
+        // A token saved before encryption, not yet migrated, still works.
+        $this->assertContains('Authorization: Bearer ghp_plain', $headers('ghp_plain'));
+        try {
+            $headers('sodium:' . base64_encode(str_repeat('x', 40)));
+            $this->fail('A token that cannot be decrypted was used');
+        } catch (provider_exception $e) {
+            $this->assertSame('error:provider_config', $e->errorcode);
+        }
+    }
+
+    /**
+     * The API URL must be a plain https URL: no other scheme, credentials, query or fragment.
+     *
+     * @return void
+     */
+    public function test_api_url_must_be_plain_https(): void {
+        $bad = ['ftp://api.example.test/', '/api', 'https://user:pass@api.example.test/', 'https://api.example.test/?a=1',
+            'https://api.example.test/#top', 'https:///nohost'];
+        foreach ($bad as $url) {
+            $api = $this->github($this->github_head(), 'owner/repo', $url);
+            try {
+                $api->get_head();
+                $this->fail("A request went to {$url}");
+            } catch (provider_exception $e) {
+                $this->assertSame('error:provider_config', $e->errorcode, $url);
+            }
+            $this->assertSame([], $api->requested, $url);
+        }
+        // Control: a path is allowed, as GitHub Enterprise and GitLab under a folder use.
+        $head = $this->github_head()[self::GH . '/commits?sha=main&per_page=1'];
+        $api = $this->github(
+            ['https://git.example.test/api/v3/repos/owner/repo/commits?sha=main&per_page=1' => $head],
+            'owner/repo',
+            'https://git.example.test/api/v3'
+        );
+        $this->assertSame('head1', $api->get_head()->sha);
+    }
+
+    /**
+     * A URL the site's cURL security settings block is reported as blocked, not as an unknown error.
+     *
+     * @return void
+     */
+    public function test_blocked_url_reports_why(): void {
+        $api = new class extends github_api {
+            /**
+             * Expose the transport error.
+             *
+             * @param \curl $curl
+             * @return string
+             */
+            public function error(\curl $curl): string {
+                return $this->transport_error($curl);
+            }
+        };
+        $curl = function (string $error, int $errno): \curl {
+            $curl = new class ($errno) extends \curl {
+                /** @var int Error number. */
+                private int $fakeerrno;
+
+                /**
+                 * Constructor.
+                 *
+                 * @param int $errno
+                 */
+                public function __construct(int $errno) {
+                    parent::__construct();
+                    $this->fakeerrno = $errno;
+                }
+
+                /**
+                 * Error number of the last request.
+                 *
+                 * @return int
+                 */
+                public function get_errno() {
+                    return $this->fakeerrno;
+                }
+            };
+            $curl->error = $error;
+            return $curl;
+        };
+
+        // Core's curl class sets the error of a URL the site blocks, with no errno (curl::request() in lib/filelib.php).
+        $blocked = get_string('curlsecurityurlblocked', 'admin');
+        $this->assertSame($blocked, $api->error($curl($blocked, 0)));
+        $this->assertSame('Could not resolve host', $api->error($curl('Could not resolve host', 6)));
+        $this->assertSame('cURL error 28', $api->error($curl('', 28)));
+        // The text is one line, whoever wrote it.
+        $this->assertSame('Could not connect: x', $api->error($curl("Could not connect:\r\n\u{202E}x\n", 7)));
+        // Control: a request that worked has no error.
+        $this->assertSame('', $api->error($curl('', 0)));
+    }
+
+    /**
+     * A redirect whose Location carries spaces or control characters is not followed.
+     *
+     * @return void
+     */
+    public function test_redirect_with_whitespace_is_refused(): void {
+        $api = $this->github([self::GH . '/commits?sha=main&per_page=1' => [302, [], 'https://api.example.test/x y']]);
+        try {
+            $api->get_head();
+            $this->fail('A redirect with a space was followed');
+        } catch (provider_exception $e) {
+            $this->assertSame('error:provider_redirect', $e->errorcode);
+        }
+        $this->assertCount(1, $api->requested);
+    }
+
+    /**
+     * An error names the endpoint without its query string, and the provider's message on one line.
+     *
+     * @return void
+     */
+    public function test_error_is_one_line_without_query(): void {
+        $message = "Bad\ncredentials\r\x1b[31m\u{85}\u{202E}";
+        $api = $this->github([self::GH . '/commits?sha=main&per_page=1' => [401, ['message' => $message]]]);
+        try {
+            $api->get_head();
+            $this->fail('No error');
+        } catch (provider_exception $e) {
+            $this->assertSame('error:provider_request', $e->errorcode);
+            $this->assertStringContainsString('/repos/owner/repo/commits', $e->getMessage());
+            $this->assertStringNotContainsString('per_page', $e->getMessage());
+            $this->assertStringContainsString('Bad credentials', $e->getMessage());
+            $this->assertDoesNotMatchRegularExpression('/[\x00-\x1F\x7F]/', $e->getMessage());
+            $this->assertDoesNotMatchRegularExpression('/[\p{Cc}\x{202E}]/u', $e->getMessage());
+        }
+    }
+
+    /**
+     * Walking a truncated GitHub tree is bounded in depth and requests, refuses a cycle, and skips
+     * folders the preset paths exclude.
+     *
+     * @return void
+     */
+    public function test_github_tree_walk_is_bounded(): void {
+        $this->github([]);
+        $tree = fn(array $entries): array => [200, ['truncated' => false, 'tree' => array_map(
+            fn($entry) => ['path' => $entry[0], 'type' => $entry[1], 'sha' => $entry[2]],
+            $entries
+        )]];
+        $walk = function (array $trees, string $paths = '') use ($tree): github_api {
+            set_config('githubpaths', $paths, 'local_bulk_roles_importer');
+            $responses = $this->github_head();
+            $responses[self::GH . '/git/trees/tree1?recursive=1'] = [200, ['truncated' => true, 'tree' => []]];
+            foreach ($trees as $sha => $entries) {
+                $responses[self::GH . '/git/trees/' . $sha] = $tree($entries);
+            }
+            return new class ($responses) extends github_api {
+                /** @var int Lowered depth limit. */
+                protected const MAX_TREE_DEPTH = 2;
+                /** @var int Lowered request limit. */
+                protected const MAX_TREE_REQUESTS = 4;
+                /** @var array Requested URLs. */
+                public array $requested = [];
+                /** @var array Responses. */
+                private array $responses;
+
+                /**
+                 * Constructor.
+                 *
+                 * @param array $responses
+                 */
+                public function __construct(array $responses) {
+                    $this->responses = $responses;
+                    parent::__construct();
+                }
+
+                /**
+                 * Fake transport.
+                 *
+                 * @param string $url
+                 * @param int $maxbytes
+                 * @return \stdClass
+                 */
+                protected function http_get(string $url, int $maxbytes = 0): \stdClass {
+                    $this->requested[] = $url;
+                    [$status, $body] = $this->responses[$url] ?? [404, ['message' => 'Not Found']];
+                    return (object)['status' => $status, 'body' => json_encode($body), 'error' => '', 'location' => ''];
+                }
+            };
+        };
+        $refused = function (github_api $api, string $why): void {
+            try {
+                $api->get_files();
+                $this->fail("A tree walk was not refused: {$why}");
+            } catch (provider_exception $e) {
+                $this->assertSame('error:provider_response', $e->errorcode, $why);
+                $this->assertStringContainsString($why, $e->getMessage());
+            }
+        };
+        $paths = fn(github_api $api): array => array_column(array_map(fn($file) => (array)$file, $api->get_files()), 'path');
+
+        // A folder nested two levels deep is walked; three levels is refused.
+        $this->assertSame(['a/b/r.xml'], $paths($walk([
+            'tree1' => [['a', 'tree', 'ta']], 'ta' => [['b', 'tree', 'tb']], 'tb' => [['r.xml', 'blob', 'r']],
+        ])));
+        $refused($walk([
+            'tree1' => [['a', 'tree', 'ta']], 'ta' => [['b', 'tree', 'tb']], 'tb' => [['c', 'tree', 'tc']], 'tc' => [],
+        ]), 'too deep');
+
+        // Four tree requests are made; a fifth is refused.
+        $this->assertCount(0, $paths($walk([
+            'tree1' => [['x', 'tree', 'tx'], ['y', 'tree', 'ty'], ['z', 'tree', 'tz']], 'tx' => [], 'ty' => [], 'tz' => [],
+        ])));
+        $refused($walk([
+            'tree1' => [['w', 'tree', 'tw'], ['x', 'tree', 'tx'], ['y', 'tree', 'ty'], ['z', 'tree', 'tz']],
+            'tw' => [], 'tx' => [], 'ty' => [], 'tz' => [],
+        ]), 'too many');
+
+        // A folder that contains one of its own ancestors is a cycle.
+        $refused($walk(['tree1' => [['a', 'tree', 'ta']], 'ta' => [['loop', 'tree', 'tree1']]]), 'cycle');
+        // Control: the same folder content in two places is not a cycle.
+        $this->assertSame(['a/r.xml', 'b/r.xml'], $paths($walk([
+            'tree1' => [['a', 'tree', 'ts'], ['b', 'tree', 'ts']], 'ts' => [['r.xml', 'blob', 'r']],
+        ])));
+
+        // Folders outside the preset paths are not requested.
+        $api = $walk([
+            'tree1' => [['roles', 'tree', 'troles'], ['other', 'tree', 'tother']],
+            'troles' => [['x', 'tree', 'tx'], ['y', 'tree', 'ty']], 'tx' => [['p.xml', 'blob', 'p']], 'ty' => [],
+        ], 'roles/x');
+        $this->assertSame(['roles/x/p.xml'], $paths($api));
+        $this->assertNotContains(self::GH . '/git/trees/tother', $api->requested);
+        $this->assertNotContains(self::GH . '/git/trees/ty', $api->requested);
     }
 
     /**
@@ -593,6 +910,8 @@ final class gitprovider_api_test extends advanced_testcase {
             protected const MAX_FILE_BYTES = 200;
             /** @var int Lowered total limit. */
             protected const MAX_TOTAL_BYTES = 400;
+            /** @var int Lowered limit of files that fail to download. */
+            protected const MAX_FETCH_FAILURES = 1;
             /** @var array Requested URLs. */
             public array $requested = [];
             /** @var array Responses. */
@@ -612,9 +931,10 @@ final class gitprovider_api_test extends advanced_testcase {
              * Fake transport.
              *
              * @param string $url
+             * @param int $maxbytes
              * @return \stdClass
              */
-            protected function http_get(string $url): \stdClass {
+            protected function http_get(string $url, int $maxbytes = 0): \stdClass {
                 $this->requested[] = $url;
                 [$status, $body] = $this->responses[$url] ?? [404, ['message' => 'Not Found']];
                 return (object)['status' => $status, 'body' => json_encode($body), 'error' => '', 'location' => ''];
@@ -641,6 +961,9 @@ final class gitprovider_api_test extends advanced_testcase {
         $roles = $api($responses(['a' => 100, 'big' => 201, 'c' => 100]))->get_roles();
         $this->assertSame([false, true, false], array_map(fn($role) => !empty($role->invalid), $roles));
         $this->assertStringContainsString('roles/big.xml', $roles[1]->fetcherror);
+
+        // Two files that cannot be downloaded stop the run; the first one alone did not.
+        $refused(['a' => 100, 'big' => 201, 'huge' => 300], 'error:git_too_many_failures');
 
         // Control: three files inside every limit are read.
         $roles = $api($responses(['a' => 200, 'b' => 100, 'c' => 100]))->get_roles();

@@ -73,5 +73,12 @@ function xmldb_local_bulk_roles_importer_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026111601, 'local', 'bulk_roles_importer');
     }
 
+    if ($oldversion < 2026120801) {
+        // Clear the placeholder repository older releases saved at install, and encrypt tokens stored in clear.
+        \local_bulk_roles_importer\local\settings_migration::run();
+
+        upgrade_plugin_savepoint(true, 2026120801, 'local', 'bulk_roles_importer');
+    }
+
     return true;
 }

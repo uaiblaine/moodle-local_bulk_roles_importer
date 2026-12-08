@@ -58,6 +58,7 @@ class importfromfile_form extends moodleform {
             null,
             [
                 'accepted_types' => ['.zip', '.xml'],
+                'maxbytes' => \local_bulk_roles_importer\local\util\file_roles_importer_strategy::MAX_UPLOAD_BYTES,
                 'maxfiles' => 1,
                 'subdirs' => 0,
             ],

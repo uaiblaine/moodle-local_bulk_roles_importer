@@ -528,8 +528,22 @@ final class role_manager_test extends advanced_testcase {
     }
 
     /**
-     * With "Capabilities the preset leaves out" set to inherit, an update removes every system override
-     * the preset does not name, as core's role editor does when it applies a preset.
+     * A preset that is not well-formed XML resolves no allow list.
+     *
+     * @return void
+     */
+    public function test_allow_lists_of_an_unreadable_preset_are_refused(): void {
+        try {
+            (new role_manager())->resolve_allow_lists('<role><allowassign>');
+            $this->fail('An unreadable preset resolved');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('error:invalid_xml', $e->errorcode);
+        }
+    }
+
+    /**
+     * With "Reset to inherit", an update removes every system override the preset does not name,
+     * as core's role editor does when it applies a preset.
      *
      * @return void
      */

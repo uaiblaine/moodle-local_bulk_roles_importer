@@ -39,6 +39,15 @@ If the upload cannot be saved, the ZIP archive cannot be extracted or the file c
 Open _Site administration > Users > Permissions > Bulk Roles Importer settings_ and select **GitHub** or **GitLab**
 under **Role import source**. The scheduled task uses the selected source.
 
+The Git import is off until you set a **Project**: with it empty, the scheduled task **Bulk Roles Importer -
+Import roles from selected source** imports nothing and logs that no repository is configured. Upgrading from an
+earlier release clears a project still set to the old placeholder `moodle/template-01/roles`, and leaves the task's
+schedule and enabled state as they were.
+
+The **Auth token** is stored encrypted with the site's key (`$CFG->secretdataroot`, by default `secret/` in the
+data directory) and never shown again on the settings page; on several web nodes that folder must be shared, as
+for every encrypted setting. Upgrading encrypts a token saved by an earlier release.
+
 | Setting | GitHub | GitLab |
 | --- | --- | --- |
 | URL | `https://api.github.com` | `https://gitlab.com` or the base URL of your GitLab instance |
@@ -108,15 +117,26 @@ Git file as a failed run, so it stays visible until the branch is fixed.
 
 ### Limits ###
 
-- Git requests go to the configured URL over https only (an `http://` URL is asked over https), and
-  a redirect is followed only within that URL's server, at most three times, so the token is never
-  sent elsewhere. Each request may take 60 seconds and return 32 MB.
+- Git requests go to the configured URL over https only (an `http://` URL is asked over https; any
+  other scheme, credentials, a query or a fragment in the URL are refused), the server's certificate
+  is verified, and a redirect is followed only within that URL's server, at most three times, so the
+  token is never sent elsewhere. Each request may take 60 seconds and return 32 MB; a role file
+  2 MB (GitHub's base64 answer about 2.8 MB), and a body announced as larger is not waited for.
+- A self-hosted GitLab whose certificate is self-signed or issued by a private authority must be
+  trusted by the web server's system certificate store (or the CA file PHP's cURL is configured
+  with); until then every Git request fails with a certificate error and nothing is imported.
 - A Git import reads at most 1,000 role files, each at most 2 MB, and at most 64 MB in all. More
   files than that stop the run before anything is read; a larger file is reported as failed; the
-  run stops before writing any role once the files read pass 64 MB. Narrow "Role preset paths" to
-  fit a larger repository.
+  run stops before writing any role once the files read pass 64 MB, or once more than 20 files could
+  not be downloaded. Narrow "Role preset paths" to fit a larger repository.
+- When GitHub's listing of a large repository is truncated, folders are listed one by one: at most
+  500 listings and 64 levels deep, skipping folders outside "Role preset paths".
+- An upload, a single XML file or each file inside a ZIP, may hold 2 MB per role file.
 - A ZIP upload may hold 1,000 files and 64 MB of role presets, counted as they unpack; its XML
-  files are read in memory and nothing is unpacked to disk.
+  files are read in memory and nothing is unpacked to disk. A preset with a document type
+  (`<!DOCTYPE`) is not read.
+- The import log writes each message on one line: text from presets, file names and provider
+  answers cannot start a line of its own.
 - One import runs at a time on the whole site: the upload page waits ten seconds for a running
   import, then asks to try again; the scheduled task fails and Moodle retries it.
 - Two files of one import that define the same role shortname: one is applied and the other is

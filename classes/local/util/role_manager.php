@@ -285,10 +285,13 @@ class role_manager {
      *
      * @param string $xml A validated role preset.
      * @return array Target role IDs for each section present in the preset.
-     * @throws moodle_exception When a referenced role does not exist.
+     * @throws moodle_exception When the preset does not parse or a referenced role does not exist.
      */
     public function resolve_allow_lists(string $xml): array {
-        $preset = simplexml_load_string($xml);
+        $preset = simplexml_load_string($xml, \SimpleXMLElement::class, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        if ($preset === false) {
+            throw new moodle_exception('error:invalid_xml', 'local_bulk_roles_importer');
+        }
         $allowlists = [];
         foreach (['allowassign', 'allowoverride', 'allowswitch', 'allowview'] as $section) {
             if (!isset($preset->$section)) {
@@ -572,7 +575,7 @@ class role_manager {
     protected static function has_permissions_section(string $xml): bool {
         $dom = new \DOMDocument();
         $previous = libxml_use_internal_errors(true);
-        $loaded = $dom->loadXML($xml);
+        $loaded = $dom->loadXML($xml, LIBXML_NONET);
         libxml_clear_errors();
         libxml_use_internal_errors($previous);
         if (!$loaded) {

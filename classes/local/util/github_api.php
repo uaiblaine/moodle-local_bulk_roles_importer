@@ -36,6 +36,12 @@ use stdClass;
  * Definition class for GitHub API.
  */
 class github_api extends gitprovider_api {
+    /** @var int Deepest folder walked when the recursive listing is truncated. */
+    protected const MAX_TREE_DEPTH = 64;
+
+    /** @var int Most folder listings requested when the recursive listing is truncated. */
+    protected const MAX_TREE_REQUESTS = 500;
+
     #[\Override]
     public function get_provider_name(): string {
         return 'github';
@@ -48,12 +54,13 @@ class github_api extends gitprovider_api {
 
     #[\Override]
     protected function set_token(): void {
-        $this->token = (string)get_config('local_bulk_roles_importer', 'githubtoken');
+        $this->token = $this->read_token('githubtoken');
     }
 
     #[\Override]
     protected function set_project(): void {
-        $this->project = trim($this->get_config_with_default('githubproject', 'moodle/template-01/roles'), '/');
+        // No default: an empty project means no repository, never a placeholder someone else may own.
+        $this->project = trim($this->get_config_with_default('githubproject', ''), '/');
     }
 
     #[\Override]
@@ -110,7 +117,8 @@ class github_api extends gitprovider_api {
 
         if (!empty($tree->truncated)) {
             // The recursive listing hit GitHub's limit: walk the folders one by one.
-            return $this->walk_tree($treesha, '');
+            $requests = 0;
+            return $this->walk_tree($treesha, '', [], $requests, $this->get_preset_paths());
         }
 
         return $this->collect_xml_blobs($tree, $url, '');
@@ -119,24 +127,44 @@ class github_api extends gitprovider_api {
     /**
      * List XML files of a tree folder by folder.
      *
+     * Bounded in depth and in requests, and refusing a folder that contains one of its own ancestors,
+     * which a server other than GitHub's could answer. The same tree in two places is not a cycle: Git
+     * stores identical folders once. Folders that cannot hold a file under the preset paths are skipped.
+     *
      * @param string $treesha Tree id.
      * @param string $prefix Path of the tree inside the repository.
+     * @param string[] $ancestors Tree ids from the root to this tree's parent.
+     * @param int $requests Folder listings requested so far; increased by this walk.
+     * @param string[] $paths Configured preset paths, or an empty array for the whole branch.
      * @return stdClass[]
      * @throws provider_exception
      */
-    protected function walk_tree(string $treesha, string $prefix): array {
+    protected function walk_tree(string $treesha, string $prefix, array $ancestors, int &$requests, array $paths): array {
         $url = $this->get_repo_url() . '/git/trees/' . rawurlencode($treesha);
+        if (in_array($treesha, $ancestors, true)) {
+            throw $this->malformed($url, 'tree contains a cycle');
+        }
+        if (count($ancestors) > static::MAX_TREE_DEPTH) {
+            throw $this->malformed($url, 'tree too deep');
+        }
+        if (++$requests > static::MAX_TREE_REQUESTS) {
+            throw $this->malformed($url, 'too many folders to list; narrow the role preset paths');
+        }
         $tree = $this->request_object($url);
         if (!empty($tree->truncated)) {
             throw $this->malformed($url, 'tree listing is truncated');
         }
 
         $files = $this->collect_xml_blobs($tree, $url, $prefix);
+        $ancestors[] = $treesha;
         foreach ($tree->tree as $entry) {
-            if (($entry->type ?? '') === 'tree') {
-                $path = $this->require_string($entry, ['path'], $url);
+            if ($entry instanceof stdClass && ($entry->type ?? '') === 'tree') {
+                $path = $prefix . $this->require_string($entry, ['path'], $url);
+                if (!$this->folder_may_hold_presets($path, $paths)) {
+                    continue;
+                }
                 $sha = $this->require_string($entry, ['sha'], $url);
-                $files = array_merge($files, $this->walk_tree($sha, $prefix . $path . '/'));
+                $files = array_merge($files, $this->walk_tree($sha, $path . '/', $ancestors, $requests, $paths));
             }
         }
         return $files;
@@ -173,7 +201,8 @@ class github_api extends gitprovider_api {
     public function get_file_content(string $ref, string $filepath): string {
         $url = $this->get_repo_url() . '/contents/' . $this->encode_path_segments($filepath) . '?' .
             $this->query(['ref' => $ref]);
-        $file = $this->request_object($url);
+        // The file arrives in base64 inside a JSON envelope: four bytes for three, and room for the envelope.
+        $file = $this->request_object($url, (int)ceil(static::MAX_FILE_BYTES * 4 / 3) + 65536);
 
         if (($file->type ?? '') !== 'file') {
             throw $this->malformed($url, 'not a file');

@@ -50,13 +50,14 @@ trait role_file_processor {
         $role->lastchange = $lastchange;
         $role->xml = $xml;
 
-        if (!$xmlobject || $xmlobject->getName() !== 'role') {
+        // A preset never needs a document type; refusing one keeps entity declarations out of every parser.
+        if (!$xmlobject || $xmlobject->getName() !== 'role' || dom_import_simplexml($xmlobject)->ownerDocument->doctype) {
             $role->invalid = true;
             $role->filename = basename($filepath);
         } else {
-            $json = json_encode($xmlobject);
-            $jsondata = json_decode($json, true);
-            $role->shortname = $jsondata['shortname'] ?? false;
+            // One text-only element, CDATA included, as core's parser reads it; anything else is no shortname.
+            $shortname = $xmlobject->shortname;
+            $role->shortname = (count($shortname) === 1 && count($shortname[0]->children()) === 0) ? (string)$shortname[0] : false;
             $role->filename = $filepath;
         }
 

@@ -34,6 +34,7 @@ use dml_exception;
 use local_bulk_roles_importer\local\exception\provider_exception;
 use local_bulk_roles_importer\local\exception\transaction_rolled_back;
 use local_bulk_roles_importer\local\util\file_roles_importer_strategy;
+use local_bulk_roles_importer\local\util\log_text;
 use local_bulk_roles_importer\local\util\revision_store;
 use local_bulk_roles_importer\local\util\role_manager;
 use local_bulk_roles_importer\local\util\roles_importer_strategies_manager;
@@ -115,10 +116,15 @@ class roles_importer {
     /**
      * Write out logs in preferred style.
      *
+     * A message carries text from presets, file names and provider answers, so it is written as one
+     * line with no control characters: nothing it carries can start a log line of its own or drive the
+     * terminal the task log is read in.
+     *
      * @param string $message The message to log.
      * @return void
      */
     private function log_message(string $message): void {
+        $message = log_text::one_line($message);
         switch ($this->loggingstyle) {
             case 'task':
                 mtrace($message);
