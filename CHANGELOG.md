@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.1.0+uai.1] - 2026-12-08
+
+Fork of upstream 1.1.0 (AGILEDROP `main` 18d3474) for Moodle 5.3.
+
+### Changed
+
+- Supports Moodle 5.3 only (`$plugin->supported = [503, 503]`, requires 5.3.0).
+- CI runs the fleet's reusable workflow on Moodle 5.3, replacing upstream's matrix.
+- The GitHub and GitLab URL settings are typed as URLs.
+- An update keeps the name, description and archetype a preset leaves out, as core's role form
+  does; before, they were emptied.
+- The `role_updated` event is triggered after the whole role is saved, so it carries the new
+  context levels.
+- XML files inside a ZIP are found whatever the case of their extension.
+
+### Security
+
+- Git requests never follow a redirect to another server, so the access token stays with the
+  configured one (core's `\curl` re-sent GitLab's `PRIVATE-TOKEN` header to any redirect target).
+  An `http://` URL is asked over https, and each request is bounded to 60 seconds and 32 MB.
+- A ZIP upload is bounded to 1,000 files and 64 MB of presets, counted from the bytes each entry
+  really unpacks to (an entry's header may declare less); its XML files are read in memory and
+  nothing is unpacked to disk.
+- Role names and descriptions from a preset are cleaned as core's role form cleans them, and an
+  archetype Moodle does not know is ignored (core's preset parser leaves all three raw).
+- One import runs at a time on the site, under a core lock shared by the upload page and the
+  scheduled task.
+- Two files of one import that define the same role are reported; only one is applied. A Git file
+  already applied and unchanged keeps the role, whatever the order of the files.
+- A Git URL saved without a scheme is asked over https.
+
+### Added
+
+- `lang/pt_br`, `LICENSE` and `COPYING.txt`, the marketplace readiness test, and README sections on
+  who controls the roles, the limits and the data the plugin keeps.
+
 ## [1.1.0] - 2026-11-17
 
 ### Added

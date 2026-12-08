@@ -38,6 +38,7 @@ use local_bulk_roles_importer\local\util\revision_store;
 use local_bulk_roles_importer\local\util\role_manager;
 use local_bulk_roles_importer\local\util\roles_importer_strategies_manager;
 use local_bulk_roles_importer\local\util\roles_importer_strategy_interface;
+use moodle_exception;
 
 /**
  * Roles importing strategy context.
@@ -52,13 +53,13 @@ class roles_importer {
     /** @var int $lastchanges Last changes timestamp. */
     private int $lastchanges;
 
-    /** @var roles_importer_strategy_interface $rolesimportstrategy Last changes timestamp. */
+    /** @var roles_importer_strategy_interface $rolesimportstrategy Strategy of the running import. */
     private roles_importer_strategy_interface $rolesimportstrategy;
 
     /** @var roles_importer_strategy_interface[] $rolesimportstrategies All available roles importer strategies. */
     private array $rolesimportstrategies;
 
-    /** @var string[] $LOGGING_STYLES Array of valid logging styles. */
+    /** @var string[] LOGGING_STYLES Valid logging styles. */
     public const LOGGING_STYLES = [
         'task',
         'web',
@@ -67,7 +68,7 @@ class roles_importer {
     /** @var string $loggingstyle Selected logging style. */
     private string $loggingstyle;
 
-    /** @var string $SEPARATOR Separator for logs. */
+    /** @var string SEPARATOR Separator for logs. */
     private const SEPARATOR = '===================================================================================================';
 
     /** @var string|null $importfilename Name of the import file. */
@@ -84,6 +85,9 @@ class roles_importer {
 
     /** @var revision_store $revisionstore Last applied revision of each Git role file. */
     private revision_store $revisionstore;
+
+    /** @var int Seconds an import waits for another import to finish. */
+    protected const LOCK_TIMEOUT = 10;
 
     /**
      * Constructor.
@@ -123,16 +127,42 @@ class roles_importer {
     }
 
     /**
-     * Execute scheduled task.
+     * Import roles from a source, one import at a time on the whole site.
+     *
+     * The upload page and the scheduled task both write roles and the Git revision table, on any
+     * node, so every import holds one core lock; an import that cannot get it within
+     * {@see self::LOCK_TIMEOUT} seconds changes nothing and throws.
      *
      * @param string|null $strategy Name of the strategy to use for importing
      * roles. Default is NULL which uses the currently selected automatic
      * strategy which you can select in the settings.
      * @return void
+     * @throws moodle_exception error:import_running when another import holds the lock.
      * @throws coding_exception
      * @throws dml_exception
      */
     public function import_roles(?string $strategy = null): void {
+        $lock = \core\lock\lock_config::get_lock_factory('local_bulk_roles_importer')
+            ->get_lock('import', static::LOCK_TIMEOUT);
+        if (!$lock) {
+            throw new moodle_exception('error:import_running', 'local_bulk_roles_importer');
+        }
+        try {
+            $this->run_import($strategy);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Import roles from a source; the caller holds the import lock.
+     *
+     * @param string|null $strategy Name of the strategy, or null for the configured automatic one.
+     * @return void
+     * @throws coding_exception
+     * @throws dml_exception
+     */
+    private function run_import(?string $strategy): void {
         if ($strategy === null) {
             $strategy = get_config('local_bulk_roles_importer', 'roleretrievalsource');
         }
@@ -231,6 +261,14 @@ class roles_importer {
      * @return void
      */
     private function process_new_roles(array $roles): void {
+        // Shortnames claimed in this batch: first by every Git file already applied and unchanged,
+        // whatever its place in the list, then by each file accepted below.
+        $seen = [];
+        foreach ($roles as $role) {
+            if (!empty($role->unchanged)) {
+                $seen[role_manager::normalise_shortname((string)$role->shortname)] = true;
+            }
+        }
         foreach ($roles as $role) {
             $role->needupdate = false;
             if (!empty($role->unchanged)) {
@@ -270,6 +308,18 @@ class roles_importer {
                 continue;
             }
             $role->shortname = $shortname;
+
+            // Two files for one role would each overwrite the other, in an order nobody chose.
+            if (isset($seen[$shortname])) {
+                $role->failed = true;
+                $this->report_failure(
+                    $role,
+                    $shortname,
+                    get_string('error:duplicate_shortname', 'local_bulk_roles_importer')
+                );
+                continue;
+            }
+            $seen[$shortname] = true;
 
             if ($this->rolemanager->get_role($shortname)) {
                 $role->needupdate = isset($role->source) || (($role->lastchange ?? 0) > $this->lastimport);

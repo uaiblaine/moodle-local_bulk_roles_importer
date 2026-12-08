@@ -40,14 +40,16 @@ use local_bulk_roles_importer\local\util\role_manager;
 use local_bulk_roles_importer\local\util\roles_importer_strategy_interface;
 
 require_once(__DIR__ . '/fixtures/testable_roles_importer.php');
+require_once(__DIR__ . '/fixtures/refusing_lock_factory.php');
 
 /**
  * Unit tests for roles_importer class.
  *
- * @covers \local_bulk_roles_importer\roles_importer
  * @copyright   Agiledrop, 2025
  * @license     http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_bulk_roles_importer\roles_importer::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_bulk_roles_importer\task\import_roles::class)]
 final class roles_importer_test extends advanced_testcase {
     /**
      * Reset Moodle after each test.
@@ -800,5 +802,140 @@ final class roles_importer_test extends advanced_testcase {
         $output = ob_get_clean();
 
         $this->assertStringContainsString('ERROR - cannot obtain roles', $output);
+    }
+
+    /**
+     * Write a role preset to a new upload file.
+     *
+     * @param string $shortname Role shortname.
+     * @return string Upload path.
+     */
+    private function upload_preset(string $shortname): string {
+        $path = make_request_directory() . DIRECTORY_SEPARATOR . 'import_roles_file';
+        file_put_contents($path, '<?xml version="1.0" encoding="UTF-8"?><role><shortname>' . $shortname
+            . '</shortname><name>' . $shortname . '</name><permissions></permissions></role>');
+        return $path;
+    }
+
+    /**
+     * An import that cannot get the site-wide import lock changes nothing and says so.
+     *
+     * @return void
+     */
+    public function test_import_waits_for_the_import_lock(): void {
+        global $CFG, $DB;
+
+        $importer = new roles_importer('web');
+        $importer->set_import_filename('locked.xml');
+        $importer->set_import_filepath($this->upload_preset('lockedrole'));
+
+        $CFG->lock_factory = '\\local_bulk_roles_importer\\fixtures\\refusing_lock_factory';
+        fixtures\refusing_lock_factory::$asked = [];
+        ob_start();
+        try {
+            $importer->import_roles('file');
+            $this->fail('An import ran without the import lock.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('error:import_running', $e->errorcode);
+        } finally {
+            $output = ob_get_clean();
+        }
+        $this->assertSame(['import'], fixtures\refusing_lock_factory::$asked);
+        $this->assertSame('', $output);
+        $this->assertFalse($DB->record_exists('role', ['shortname' => 'lockedrole']));
+
+        // Control: with core's own factory the same import runs.
+        unset($CFG->lock_factory);
+        ob_start();
+        $importer->import_roles('file');
+        ob_end_clean();
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'lockedrole']));
+    }
+
+    /**
+     * The scheduled task asks for the same lock as the upload page.
+     *
+     * @return void
+     */
+    public function test_task_waits_for_the_import_lock(): void {
+        global $CFG;
+
+        set_config('roleretrievalsource', 'github', 'local_bulk_roles_importer');
+        $CFG->lock_factory = '\\local_bulk_roles_importer\\fixtures\\refusing_lock_factory';
+        fixtures\refusing_lock_factory::$asked = [];
+
+        $this->expectException(\moodle_exception::class);
+        $this->expectExceptionMessage(get_string('error:import_running', 'local_bulk_roles_importer'));
+        try {
+            (new task\import_roles())->execute();
+        } finally {
+            $this->assertSame(['import'], fixtures\refusing_lock_factory::$asked);
+            unset($CFG->lock_factory);
+        }
+    }
+
+    /**
+     * Two files that define one role: the first is applied, the second fails and changes nothing.
+     *
+     * @return void
+     */
+    public function test_duplicate_shortname_in_one_import_fails_the_second_file(): void {
+        global $DB;
+
+        $preset = fn(string $name): string => '<?xml version="1.0" encoding="UTF-8"?><role><shortname>twin</shortname>'
+            . '<name>' . $name . '</name><permissions></permissions></role>';
+        $path = make_request_directory() . DIRECTORY_SEPARATOR . 'import_roles_file';
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($path, \ZipArchive::CREATE));
+        $zip->addFromString('a/first.xml', $preset('First'));
+        $zip->addFromString('b/second.xml', $preset('Second'));
+        $zip->addFromString('c/other.xml', str_replace('twin', 'other', $preset('Other')));
+        $zip->close();
+
+        $importer = new roles_importer('web');
+        $importer->set_import_filename('twins.zip');
+        $importer->set_import_filepath($path);
+        ob_start();
+        $importer->import_roles('file');
+        $output = ob_get_clean();
+
+        $names = [$DB->get_field('role', 'name', ['shortname' => 'twin'])];
+        $this->assertContains($names[0], ['First', 'Second']);
+        $this->assertStringContainsString(get_string('error:duplicate_shortname', 'local_bulk_roles_importer'), $output);
+        $this->assertStringContainsString('Created: 2, updated: 0, unchanged: 0, failed: 1', $output);
+        // Control: the third file, a role of its own, is created.
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'other']));
+    }
+
+    /**
+     * A changed file for a role that an unchanged file of the same source already defines is refused.
+     *
+     * The unchanged file is skipped before validation, yet it claims its shortname before any other
+     * file is looked at.
+     *
+     * @return void
+     */
+    public function test_changed_duplicate_of_an_unchanged_file_is_refused(): void {
+        $roleid = create_role('Twin', 'twin', '');
+        $rolemanager = $this->createMock(role_manager::class);
+        $rolemanager->method('get_lastimport')->willReturn(0);
+        $rolemanager->method('get_role')->willReturn((object)['id' => $roleid]);
+        $rolemanager->expects($this->once())->method('update_role_from_xml');
+
+        $first = $this->git_role('rev1', 'twin');
+        $second = $this->git_role('rev1', 'twin');
+        $second->filename = 'other/twin.xml';
+        $second->source->path = 'other/twin.xml';
+
+        // Control: alone, the first file is applied and its revision recorded.
+        $output = $this->run_import($rolemanager, [$first]);
+        $this->assertStringContainsString('-twin [updated]', $output);
+
+        // Unchanged now, the first file still owns the shortname: the second one is not applied, in
+        // either order.
+        foreach ([[$first, $second], [$second, $first]] as $files) {
+            $output = $this->run_import($rolemanager, $files);
+            $this->assertStringContainsString(get_string('error:duplicate_shortname', 'local_bulk_roles_importer'), $output);
+        }
     }
 }

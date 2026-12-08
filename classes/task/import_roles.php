@@ -34,7 +34,7 @@ use local_bulk_roles_importer\local\util\roles_importer_strategies_manager;
 use local_bulk_roles_importer\roles_importer;
 
 /**
- * Define scheduled task for check Moodle users for system roles.
+ * Scheduled task that imports roles from the configured Git source.
  */
 class import_roles extends scheduled_task {
     /**

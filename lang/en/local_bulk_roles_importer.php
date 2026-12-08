@@ -27,12 +27,15 @@
 defined('MOODLE_INTERNAL') || die();
 
 $string['error:allows_not_linked'] = 'role was created, but its allow lists were not linked: {$a}';
+$string['error:archive_too_large'] = 'The ZIP file is too large to import: it may hold at most {$a->files} files and {$a->size} of role presets.';
 $string['error:cannot_obtain_roles'] = 'ERROR - cannot obtain roles';
 $string['error:cannot_read_file'] = 'could not read the file';
 $string['error:cannot_read_upload'] = 'The uploaded file could not be read.';
+$string['error:duplicate_shortname'] = 'another file of this import defines the same role; each role must come from one file';
 $string['error:extract_failed'] = 'The ZIP file could not be extracted.';
 $string['error:file_failed'] = 'FAILED - {$a->file}: {$a->reason}';
 $string['error:import_incomplete'] = 'Git role import incomplete: {$a} role file(s) could not be fetched or applied.';
+$string['error:import_running'] = 'Another role import is running. Try again when it has finished.';
 $string['error:incorrect_format_file'] = 'Incorrect format in file: {$a}';
 $string['error:invalid_file_format'] = 'Invalid file format. Must be an XML or a ZIP containing XML files.';
 $string['error:invalid_shortname'] = 'invalid role shortname "{$a}"';
@@ -43,6 +46,7 @@ $string['error:not_role_xml'] = 'not a role definition XML file';
 $string['error:preset_path_invalid'] = 'Invalid role preset path "{$a}". Enter a path relative to the repository root.';
 $string['error:preset_paths_unmatched'] = 'No XML role presets matched these paths on branch "{$a->branch}": {$a->paths}';
 $string['error:provider_config'] = 'Git provider setting is invalid: {$a}';
+$string['error:provider_redirect'] = 'Git provider request {$a->endpoint} was redirected (HTTP status {$a->status}) away from the configured URL. The redirect was not followed, so the access token stays with the configured server.';
 $string['error:provider_request'] = 'Git provider request {$a->endpoint} failed with HTTP status {$a->status}: {$a->message}';
 $string['error:provider_response'] = 'Git provider returned an unexpected response for {$a->endpoint}: {$a->message}';
 $string['error:role_failed'] = 'FAILED - {$a->file} ({$a->shortname}): {$a->reason}';
@@ -78,7 +82,7 @@ $string['label:githubtoken'] = 'Auth token';
 $string['label:githubtoken_help'] = 'Enter your GitHub personal access token. This token is required to access private repositories via the GitHub API.
 You can create one by following the instructions at https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens';
 $string['label:githuburl'] = 'Github URL';
-$string['label:githuburl_help'] = 'Enter Github URL without slash at the end.';
+$string['label:githuburl_help'] = 'The GitHub API URL: https://api.github.com, or the API URL of a GitHub Enterprise server. The access token is only sent over https and never follows a redirect to another server.';
 $string['label:gitlabmain'] = 'Main branch';
 $string['label:gitlabmain_help'] = 'Enter Gitlab main branch name.';
 $string['label:gitlabproject'] = 'Project';
@@ -88,7 +92,7 @@ $string['label:gitlabtoken_help'] = 'Enter your GitLab personal or project acces
 You can create a personal access token at https://docs.gitlab.com/user/profile/personal_access_tokens/#create-a-personal-access-token
 or a project access token at https://docs.gitlab.com/user/project/settings/project_access_tokens/#create-a-project-access-token';
 $string['label:gitlaburl'] = 'Gitlab URL';
-$string['label:gitlaburl_help'] = 'Enter Gitlab URL without slash at the end.';
+$string['label:gitlaburl_help'] = 'The base URL of the GitLab instance, for example https://gitlab.com. The access token is only sent over https and never follows a redirect to another server.';
 $string['label:preset_paths'] = 'Role preset paths';
 $string['label:preset_paths_help'] = 'Enter one repository-relative folder or XML file path per line, for example roles/moodle-5 or roles/teacher.xml. Folder paths include subfolders. Leave empty to import all XML files on the branch.';
 $string['label:rolesretrievalsource'] = 'Role import source';

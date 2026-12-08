@@ -37,10 +37,10 @@ use moodle_exception;
  * Unit tests for role_manager class.
  *
  * @package     local_bulk_roles_importer
- * @covers      \local_bulk_roles_importer\local\util\role_manager
  * @copyright   Agiledrop, 2025
  * @license     http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_bulk_roles_importer\local\util\role_manager::class)]
 final class role_manager_test extends advanced_testcase {
     /**
      * Reset Moodle after each test.
@@ -330,5 +330,116 @@ final class role_manager_test extends advanced_testcase {
         $manager->update_role_allows_from_xml($firstid, $firstxml);
 
         $this->assertTrue($DB->record_exists('role_allow_assign', ['roleid' => $firstid, 'allowassign' => $secondid]));
+    }
+
+    /**
+     * Build a preset from raw elements placed between shortname and permissions.
+     *
+     * @param string $shortname Shortname.
+     * @param string $elements XML elements, already escaped.
+     * @return string
+     */
+    private function raw_preset(string $shortname, string $elements): string {
+        return '<?xml version="1.0" encoding="UTF-8"?><role><shortname>' . s($shortname) . '</shortname>'
+            . $elements . '<permissions></permissions></role>';
+    }
+
+    /**
+     * An update keeps the name, description and archetype a preset omits, as core's role form does.
+     *
+     * @return void
+     */
+    public function test_update_keeps_omitted_role_info(): void {
+        global $DB;
+
+        $roleid = create_role('Kept name', 'keepinfo', 'Kept description', 'student');
+        $manager = new role_manager();
+
+        $manager->update_role_from_xml($roleid, $this->raw_preset('keepinfo', ''));
+        $role = $DB->get_record('role', ['id' => $roleid]);
+        $this->assertSame('Kept name', $role->name);
+        $this->assertSame('Kept description', $role->description);
+        $this->assertSame('student', $role->archetype);
+
+        // Control: the same update carrying the elements changes them, and empty ones clear them.
+        $manager->update_role_from_xml($roleid, $this->raw_preset(
+            'keepinfo',
+            '<name>New name</name><description></description><archetype>teacher</archetype>'
+        ));
+        $role = $DB->get_record('role', ['id' => $roleid]);
+        $this->assertSame('New name', $role->name);
+        $this->assertSame('', $role->description);
+        $this->assertSame('teacher', $role->archetype);
+    }
+
+    /**
+     * Name and description are cleaned as core's role form cleans them, on create and on update.
+     *
+     * @return void
+     */
+    public function test_preset_text_is_cleaned(): void {
+        global $DB;
+
+        $elements = '<name>' . s('<b>Bold</b> name<script>alert(1)</script>') . '</name>'
+            . '<description>' . s('<p onclick="alert(2)">Kept</p><script>alert(3)</script>') . '</description>';
+        $manager = new role_manager();
+
+        $roleid = $manager->create_role_from_xml($this->raw_preset('cleaned', $elements));
+        $role = $DB->get_record('role', ['id' => $roleid]);
+        $this->assertStringNotContainsString('<', $role->name);
+        $this->assertStringContainsString('Bold name', $role->name);
+        $this->assertStringContainsString('Kept', $role->description);
+        $this->assertStringNotContainsString('script', $role->description);
+        $this->assertStringNotContainsString('onclick', $role->description);
+
+        $DB->set_field('role', 'name', 'Reset', ['id' => $roleid]);
+        $manager->update_role_from_xml($roleid, $this->raw_preset('cleaned', $elements));
+        $this->assertStringNotContainsString('<', $DB->get_field('role', 'name', ['id' => $roleid]));
+
+        // Control: plain text is stored as given.
+        $manager->update_role_from_xml($roleid, $this->raw_preset('cleaned', '<name>Plain &amp; simple</name>'));
+        $this->assertSame('Plain & simple', $DB->get_field('role', 'name', ['id' => $roleid]));
+    }
+
+    /**
+     * An archetype core does not know is ignored: a new role gets none, an existing one keeps its own.
+     *
+     * @return void
+     */
+    public function test_unknown_archetype_is_ignored(): void {
+        global $DB;
+
+        $this->assertArrayNotHasKey('bogus', get_role_archetypes());
+        $manager = new role_manager();
+
+        $newid = $manager->create_role_from_xml($this->raw_preset('newbogus', '<archetype>bogus</archetype>'));
+        $this->assertSame('', $DB->get_field('role', 'archetype', ['id' => $newid]));
+
+        $roleid = create_role('Archetyped', 'oldbogus', '', 'student');
+        $manager->update_role_from_xml($roleid, $this->raw_preset('oldbogus', '<archetype>bogus</archetype>'));
+        $this->assertSame('student', $DB->get_field('role', 'archetype', ['id' => $roleid]));
+
+        // Control: a known archetype is applied.
+        $manager->update_role_from_xml($roleid, $this->raw_preset('oldbogus', '<archetype>teacher</archetype>'));
+        $this->assertSame('teacher', $DB->get_field('role', 'archetype', ['id' => $roleid]));
+    }
+
+    /**
+     * The role_updated event describes the role as saved, context levels included.
+     *
+     * @return void
+     */
+    public function test_role_updated_event_describes_saved_role(): void {
+        $roleid = create_role('Before', 'evented', '');
+        set_role_contextlevels($roleid, [CONTEXT_COURSE]);
+
+        $sink = $this->redirectEvents();
+        (new role_manager())->update_role_from_xml($roleid, $this->preset('evented', ['system'], null, [], 'After'));
+        $events = array_values(array_filter($sink->get_events(), fn($e) => $e instanceof \core\event\role_updated));
+        $sink->close();
+
+        $this->assertCount(1, $events);
+        $this->assertSame('After', $events[0]->other['name']);
+        $this->assertEquals([CONTEXT_SYSTEM], array_values($events[0]->other['contextlevels']));
     }
 }

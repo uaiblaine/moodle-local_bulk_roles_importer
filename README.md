@@ -6,9 +6,18 @@ Role definitions can be uploaded manually or synced automatically from a Git-bas
 This plugin is ideal for Moodle sites managing many custom roles across multiple environments or needing regular synchronization
 with a version-controlled repository.
 
+### This fork ###
+
+This repository is a fork of [AGILEDROP/moodle-local_bulk_roles_importer](https://github.com/AGILEDROP/moodle-local_bulk_roles_importer)
+kept for Moodle 5.3. Its releases are named `<upstream release>+uai.<N>`. Besides the upstream
+features it bounds every Git request and ZIP upload, keeps the access token on the configured
+server, runs one import at a time, and keeps the name, description and archetype a preset omits
+(see the changelog).
+
 ### Requirements ###
-- Moodle 4.3 or later
-- PHP 8.0 or later (as required by your Moodle version)
+- Moodle 5.3 (`$plugin->supported = [503, 503]`)
+- The PHP version Moodle 5.3 requires
+- No other plugin
 
 ### Features ###
 -  **Manual Import:**
@@ -63,6 +72,49 @@ missing role, the importer reports its shortname and retries the referring prese
 After upgrading from 1.0.x, the first Git import applies each selected role file once and records its blob ID
 as the baseline. Existing Moodle roles with matching shortnames are updated in place.
 
+### Who controls the roles ###
+
+Importing a preset writes a role exactly as the file says, at the system context, built-in roles
+such as `student`, `guest` and `user` (Authenticated user) included. Whoever can change the files
+the import reads therefore decides what every user of the site may do:
+
+- **File upload:** only site administrators (`moodle/site:config`) can open the upload page.
+- **Git import:** anyone who can push to the configured branch, or who holds the token, changes the
+  site's roles at the next scheduled run, with no confirmation. Treat that branch like the site's
+  administrator accounts: protect it, require reviews, and give the token read access only.
+
+A preset changes only the capabilities it names. Removing a capability from a preset does not
+remove it from the role; write it as `<inherit>` to remove the role's override. An element the
+preset leaves out (name, description, archetype, context levels, an allow list) keeps the role's
+current value; an empty element clears it. Name and description are cleaned as core's role form
+cleans them, and an archetype Moodle does not know is ignored.
+
+### Limits ###
+
+- Git requests go to the configured URL over https only (an `http://` URL is asked over https), and
+  a redirect is followed only within that URL's server, at most three times, so the token is never
+  sent elsewhere. Each request may take 60 seconds and return 32 MB.
+- A ZIP upload may hold 1,000 files and 64 MB of role presets, counted as they unpack; its XML
+  files are read in memory and nothing is unpacked to disk.
+- One import runs at a time on the whole site: the upload page waits ten seconds for a running
+  import, then asks to try again; the scheduled task fails and Moodle retries it.
+- Two files of one import that define the same role shortname: the first one is applied and the
+  second one is reported as failed.
+
+### Data the plugin keeps ###
+
+- Table `local_bulk_roles_importer_rev`: for each Git role file, the provider, repository, branch,
+  file path, the last applied blob ID and its commit time, the role it wrote and the roles its allow
+  lists link to. It holds no personal data and is kept until the Git source changes, when it is
+  emptied, or the plugin is uninstalled.
+- Plugin settings (`local_bulk_roles_importer/*`): the import source, the GitHub and GitLab URL,
+  project, branch, preset paths and access token, the last import time, and the Git source being
+  applied (`gitpendingsource`, `gitappliedsource`).
+- Capabilities: the plugin defines none. The upload page and the settings require
+  `moodle/site:config`.
+- External services: the GitHub or GitLab API configured in the settings, from the scheduled task
+  only. Requests carry the access token and the repository, branch and file paths; no user data.
+
 ### Testing a Git import
 
 Use a test branch with a few role presets. After saving the settings, follow **Edit schedule** to the scheduled task
@@ -107,7 +159,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the changes in each release.
 
 ### Composer
 
-Once a stable release is available on Packagist, run this command from the root of your Composer-managed Moodle project:
+The Packagist package is upstream's, not this fork's. For upstream's releases, run this command from the root of your Composer-managed Moodle project:
 
 ```bash
 composer require agiledrop/moodle-local_bulk_roles_importer
@@ -119,7 +171,7 @@ Choose a release compatible with your Moodle version. Open **Site administration
 
 ### Manual or Git installation
 
-Extract the plugin or check out the matching release from the [GitHub repository](https://github.com/AGILEDROP/moodle-local_bulk_roles_importer) into `local/bulk_roles_importer/` under Moodle's web root. If your project uses a `public/` web root, the path from the project root is `public/local/bulk_roles_importer/`. The directory should contain the plugin's `version.php`.
+Extract the plugin or check out the matching release from [this fork](https://github.com/uaiblaine/moodle-local_bulk_roles_importer) into `local/bulk_roles_importer/` under Moodle's web root. If your project uses a `public/` web root, the path from the project root is `public/local/bulk_roles_importer/`. The directory should contain the plugin's `version.php`.
 
 ### Complete the installation
 

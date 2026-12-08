@@ -37,12 +37,12 @@ use local_bulk_roles_importer\local\util\gitlab_api;
  * Unit tests for the GitHub and GitLab provider APIs, using a fake HTTP transport.
  *
  * @package     local_bulk_roles_importer
- * @covers      \local_bulk_roles_importer\local\util\gitprovider_api
- * @covers      \local_bulk_roles_importer\local\util\github_api
- * @covers      \local_bulk_roles_importer\local\util\gitlab_api
  * @copyright   Agiledrop, 2025
  * @license     http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_bulk_roles_importer\local\util\gitprovider_api::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_bulk_roles_importer\local\util\github_api::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_bulk_roles_importer\local\util\gitlab_api::class)]
 final class gitprovider_api_test extends advanced_testcase {
     /** @var string GitHub repository API base used by the fakes. */
     private const GH = 'https://api.example.test/repos/owner/repo';
@@ -63,12 +63,17 @@ final class gitprovider_api_test extends advanced_testcase {
     /**
      * Fake GitHub API.
      *
-     * @param array $responses Map of URL => [status, body]; arrays are JSON encoded.
+     * @param array $responses Map of URL => [status, body, location]; arrays are JSON encoded.
      * @param string $project Configured project.
+     * @param string $url Configured API URL.
      * @return github_api
      */
-    private function github(array $responses, string $project = 'owner/repo'): github_api {
-        set_config('githuburl', 'https://api.example.test/', 'local_bulk_roles_importer');
+    private function github(
+        array $responses,
+        string $project = 'owner/repo',
+        string $url = 'https://api.example.test/'
+    ): github_api {
+        set_config('githuburl', $url, 'local_bulk_roles_importer');
         set_config('githubtoken', 'secret-token', 'local_bulk_roles_importer');
         set_config('githubproject', $project, 'local_bulk_roles_importer');
         set_config('githubmain', 'main', 'local_bulk_roles_importer');
@@ -97,8 +102,9 @@ final class gitprovider_api_test extends advanced_testcase {
              */
             protected function http_get(string $url): \stdClass {
                 $this->requested[] = $url;
-                [$status, $body] = $this->responses[$url] ?? [404, ['message' => 'Not Found']];
-                return (object)['status' => $status, 'body' => is_string($body) ? $body : json_encode($body), 'error' => ''];
+                [$status, $body, $location] = ($this->responses[$url] ?? [404, ['message' => 'Not Found']]) + [2 => ''];
+                $body = is_string($body) ? $body : json_encode($body);
+                return (object)['status' => $status, 'body' => $body, 'error' => '', 'location' => $location];
             }
         };
     }
@@ -106,7 +112,7 @@ final class gitprovider_api_test extends advanced_testcase {
     /**
      * Fake GitLab API.
      *
-     * @param array $responses Map of URL => [status, body]; arrays are JSON encoded.
+     * @param array $responses Map of URL => [status, body, location]; arrays are JSON encoded.
      * @param string $branch Configured branch.
      * @return gitlab_api
      */
@@ -140,8 +146,9 @@ final class gitprovider_api_test extends advanced_testcase {
              */
             protected function http_get(string $url): \stdClass {
                 $this->requested[] = $url;
-                [$status, $body] = $this->responses[$url] ?? [404, ['message' => '404 Not Found']];
-                return (object)['status' => $status, 'body' => is_string($body) ? $body : json_encode($body), 'error' => ''];
+                [$status, $body, $location] = ($this->responses[$url] ?? [404, ['message' => '404 Not Found']]) + [2 => ''];
+                $body = is_string($body) ? $body : json_encode($body);
+                return (object)['status' => $status, 'body' => $body, 'error' => '', 'location' => $location];
             }
         };
     }
@@ -417,5 +424,141 @@ final class gitprovider_api_test extends advanced_testcase {
         $this->assertTrue($broken->invalid);
         $this->assertStringContainsString('500', $broken->fetcherror);
         $this->assertSame('broken.xml', $broken->filename);
+    }
+
+    /**
+     * A redirect within the configured origin is followed, absolute or relative.
+     *
+     * @return void
+     */
+    public function test_redirect_within_origin_is_followed(): void {
+        $moved = 'https://api.example.test/repositories/42/commits?sha=main&per_page=1';
+        $api = $this->github([
+            self::GH . '/commits?sha=main&per_page=1' => [301, '', $moved],
+            $moved => [307, '', '/repositories/42/commits/final'],
+            'https://api.example.test/repositories/42/commits/final' => [200, [[
+                'sha' => 'head1',
+                'commit' => ['committer' => ['date' => '2026-01-01T00:00:00Z'], 'tree' => ['sha' => 'tree1']],
+            ]]],
+        ]);
+
+        $this->assertSame('head1', $api->get_head()->sha);
+        $this->assertCount(3, $api->requested);
+    }
+
+    /**
+     * A redirect to another origin is not followed, so the token is never sent there.
+     *
+     * Each case differs from the configured origin in one part only; the control in the same test
+     * follows a redirect to the configured origin itself.
+     *
+     * @return void
+     */
+    public function test_redirect_to_another_origin_is_refused(): void {
+        $head = self::GH . '/commits?sha=main&per_page=1';
+        $targets = [
+            'https://elsewhere.example.test/repos/owner/repo/commits',
+            'http://api.example.test/repos/owner/repo/commits',
+            'https://api.example.test:8443/repos/owner/repo/commits',
+            'https://user@api.example.test/repos/owner/repo/commits',
+            '//elsewhere.example.test/repos/owner/repo/commits',
+            '',
+        ];
+        foreach ($targets as $target) {
+            $api = $this->github([$head => [302, '', $target], $target => [200, []]]);
+            try {
+                $api->get_head();
+                $this->fail("Redirect to '{$target}' was followed.");
+            } catch (provider_exception $e) {
+                $this->assertSame('error:provider_redirect', $e->errorcode, $target);
+                $this->assertSame([$head], $api->requested, $target);
+            }
+        }
+
+        // Control: the same redirect into the configured origin is followed.
+        $same = 'https://api.example.test/repos/owner/repo/commits';
+        $api = $this->github([$head => [302, '', $same], $same => [200, [[
+            'sha' => 'head1',
+            'commit' => ['committer' => ['date' => '2026-01-01T00:00:00Z'], 'tree' => ['sha' => 'tree1']],
+        ]]]]);
+        $this->assertSame('head1', $api->get_head()->sha);
+        $this->assertSame([$head, $same], $api->requested);
+    }
+
+    /**
+     * Redirects are followed at most three times.
+     *
+     * @return void
+     */
+    public function test_redirect_chain_is_bounded(): void {
+        $base = 'https://api.example.test/hop';
+        $responses = [self::GH . '/commits?sha=main&per_page=1' => [302, '', $base . '1']];
+        for ($i = 1; $i <= 4; $i++) {
+            $responses[$base . $i] = [302, '', $base . ($i + 1)];
+        }
+        $responses[$base . '4'] = [200, [[
+            'sha' => 'head1',
+            'commit' => ['committer' => ['date' => '2026-01-01T00:00:00Z'], 'tree' => ['sha' => 'tree1']],
+        ]]];
+        $responses[$base . '3'] = [302, '', $base . '4'];
+
+        // Control: three redirects reach the answer.
+        $responses[self::GH . '/commits?sha=main&per_page=1'] = [302, '', $base . '2'];
+        $api = $this->github($responses);
+        $this->assertSame('head1', $api->get_head()->sha);
+
+        // A fourth one is refused.
+        $responses[self::GH . '/commits?sha=main&per_page=1'] = [302, '', $base . '1'];
+        $responses[$base . '1'] = [302, '', $base . '2'];
+        $api = $this->github($responses);
+        try {
+            $api->get_head();
+            $this->fail('A fourth redirect was followed.');
+        } catch (provider_exception $e) {
+            $this->assertSame('error:provider_redirect', $e->errorcode);
+            $this->assertCount(4, $api->requested);
+        }
+    }
+
+    /**
+     * An http API URL, or one saved without a scheme, is asked over https, so the token never travels in clear.
+     *
+     * @return void
+     */
+    public function test_http_url_is_asked_over_https(): void {
+        foreach (['HTTP://api.example.test/', 'api.example.test'] as $url) {
+            $api = $this->github($this->github_head(), 'owner/repo', $url);
+
+            $this->assertSame('head1', $api->get_head()->sha, $url);
+            $this->assertSame([self::GH . '/commits?sha=main&per_page=1'], $api->requested, $url);
+        }
+    }
+
+    /**
+     * Every request is bounded in time and size, and \curl follows no redirect itself.
+     *
+     * @return void
+     */
+    public function test_requests_are_bounded(): void {
+        $api = new class extends github_api {
+            /**
+             * Expose the request options.
+             *
+             * @return array
+             */
+            public function options(): array {
+                return $this->curl_options();
+            }
+        };
+        $options = $api->options();
+
+        $this->assertSame(0, $options['CURLOPT_FOLLOWLOCATION']);
+        $this->assertGreaterThan(0, $options['CURLOPT_TIMEOUT']);
+        $this->assertGreaterThan(0, $options['CURLOPT_CONNECTTIMEOUT']);
+        $this->assertSame('identity', $options['CURLOPT_ENCODING']);
+        $this->assertFalse($options['CURLOPT_NOPROGRESS']);
+        $abort = $options['CURLOPT_PROGRESSFUNCTION'];
+        $this->assertSame(0, $abort(null, 0, 32 * 1024 * 1024));
+        $this->assertSame(1, $abort(null, 0, 32 * 1024 * 1024 + 1));
     }
 }

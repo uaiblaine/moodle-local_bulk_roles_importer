@@ -35,11 +35,11 @@ use ZipArchive;
 /**
  * Unit tests for the file roles importer strategy.
  *
- * @covers \local_bulk_roles_importer\local\util\file_roles_importer_strategy
- * @covers \local_bulk_roles_importer\local\util\roles_importer_strategies_manager
  * @copyright   Agiledrop, 2025
  * @license     http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_bulk_roles_importer\local\util\file_roles_importer_strategy::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_bulk_roles_importer\local\util\roles_importer_strategies_manager::class)]
 final class file_roles_importer_strategy_test extends advanced_testcase {
     /**
      * Build a role XML document.
@@ -185,5 +185,108 @@ final class file_roles_importer_strategy_test extends advanced_testcase {
             get_string('provider:file', 'local_bulk_roles_importer'),
             roles_importer_strategies_manager::get_strategies_names()['file']
         );
+    }
+
+    /**
+     * Build a ZIP upload from a map of entry name => content.
+     *
+     * @param array $entries Entry name => content.
+     * @return string Upload path.
+     */
+    private function make_zip(array $entries): string {
+        $path = make_request_directory() . DIRECTORY_SEPARATOR . 'import_roles_file';
+        $zip = new ZipArchive();
+        $this->assertTrue($zip->open($path, ZipArchive::CREATE));
+        foreach ($entries as $name => $content) {
+            $zip->addFromString($name, $content);
+        }
+        $zip->close();
+        return $path;
+    }
+
+    /**
+     * Rewrite the unpacked size the first entry of a ZIP declares, in its local and central headers.
+     *
+     * @param string $path ZIP file.
+     * @param int $size Size to declare.
+     * @return void
+     */
+    private function declare_first_entry_size(string $path, int $size): void {
+        $bytes = file_get_contents($path);
+        $this->assertSame(0, strpos($bytes, "PK\x03\x04"));
+        $central = strpos($bytes, "PK\x01\x02");
+        $this->assertNotFalse($central);
+        $bytes = substr_replace($bytes, pack('V', $size), 22, 4);
+        $bytes = substr_replace($bytes, pack('V', $size), $central + 24, 4);
+        file_put_contents($path, $bytes);
+
+        $zip = new ZipArchive();
+        $this->assertTrue($zip->open($path));
+        $this->assertSame($size, $zip->statIndex(0)['size']);
+        $zip->close();
+    }
+
+    /**
+     * An archive over its entry or size limit is refused through the importer, before any role is written.
+     *
+     * The limits are lowered by a subclass so each case sits one step over a bound, beside a control
+     * one step inside it. The size limit holds against the bytes an entry unpacks to, not the size its
+     * header declares.
+     *
+     * @return void
+     */
+    public function test_archive_over_limits_is_refused_before_extraction(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $limited = get_class(new class ('unused') extends file_roles_importer_strategy {
+            /** @var int Lowered entry limit. */
+            protected const MAX_ENTRIES = 3;
+            /** @var int Lowered size limit. */
+            protected const MAX_UNPACKED_BYTES = 1000;
+        });
+        $import = function (string $path) use ($limited): void {
+            $importer = new roles_importer('web', null, ['file' => $limited]);
+            $importer->set_import_filename('roles.zip');
+            $importer->set_import_filepath($path);
+            ob_start();
+            try {
+                $importer->import_roles('file');
+            } finally {
+                ob_end_clean();
+            }
+        };
+        $refused = function (array $entries, ?string $path = null) use ($import, $DB): void {
+            $path = $path ?? $this->make_zip($entries);
+            try {
+                $import($path);
+                $this->fail('An archive over the limits was imported.');
+            } catch (moodle_exception $e) {
+                $this->assertSame('error:archive_too_large', $e->errorcode);
+            }
+            $this->assertSame(['import_roles_file'], array_values(array_diff(scandir(dirname($path)), ['.', '..'])));
+            $this->assertFalse($DB->record_exists('role', ['shortname' => 'over1']));
+        };
+
+        // Four entries, one over the entry limit, even when only three are presets.
+        $refused([
+            'over1.xml' => $this->role_xml('over1'), 'over2.xml' => $this->role_xml('over2'),
+            'over3.xml' => $this->role_xml('over3'), 'notes.txt' => 'x',
+        ]);
+        // Presets unpacking to more bytes than allowed.
+        $refused(['over1.xml' => $this->role_xml('over1'), 'big.xml' => str_repeat(' ', 1000)]);
+        // A preset whose header declares 10 bytes and whose data unpacks to 5000.
+        $path = $this->make_zip(['over1.xml' => $this->role_xml('over1') . str_repeat(' ', 5000)]);
+        $this->declare_first_entry_size($path, 10);
+        $refused([], $path);
+
+        // Control: three entries within the size limit are imported, and nothing is written beside the upload.
+        $path = $this->make_zip([
+            'in1.xml' => $this->role_xml('in1'), 'in2.xml' => $this->role_xml('in2'), 'notes.txt' => str_repeat('x', 5000),
+        ]);
+        $import($path);
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'in1']));
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'in2']));
+        $this->assertSame(['import_roles_file'], array_values(array_diff(scandir(dirname($path)), ['.', '..'])));
     }
 }

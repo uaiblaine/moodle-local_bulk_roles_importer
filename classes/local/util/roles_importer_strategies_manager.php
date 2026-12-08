@@ -65,7 +65,7 @@ class roles_importer_strategies_manager {
     }
 
     /**
-     * Get all strategies names.
+     * Get the names of the strategies the scheduled task can run.
      *
      * @return array
      */
@@ -93,7 +93,7 @@ class roles_importer_strategies_manager {
     }
 
     /**
-     * Get all strategies classes.
+     * Whether the scheduled task can run the given strategy.
      *
      * @param string $strategy
      * @return bool
