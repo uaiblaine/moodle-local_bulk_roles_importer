@@ -137,6 +137,18 @@ class role_manager {
         }
         $preset['shortname'] = $shortname;
 
+        // Core's parser means to clean these three and to drop an unknown archetype, but its guards
+        // test a variable it never sets, so they arrive raw; core's role form cleans them on save, and
+        // this importer writes them without that form. An element the preset omits stays null.
+        foreach (['name' => PARAM_TEXT, 'description' => PARAM_CLEANHTML] as $field => $type) {
+            if (isset($preset[$field])) {
+                $preset[$field] = clean_param((string)$preset[$field], $type);
+            }
+        }
+        if (isset($preset['archetype']) && !array_key_exists((string)$preset['archetype'], get_role_archetypes())) {
+            $preset['archetype'] = ($preset['archetype'] === '') ? '' : null;
+        }
+
         return $preset;
     }
 
@@ -256,8 +268,9 @@ class role_manager {
     /**
      * Update existing Moodle role with given xml preset.
      *
-     * All changes run in one transaction. Context levels and allow lists are only
-     * changed when their XML section is present; an empty section clears them.
+     * All changes run in one transaction. Name, description, archetype, context levels and allow
+     * lists are only changed when their XML element is present, as core's role form applies a preset;
+     * an empty element clears them.
      *
      * @param int $roleid Moodle role id.
      * @param string $xml Role definition xml.
@@ -271,16 +284,11 @@ class role_manager {
         $this->validate_target_role($roleid, $preset['shortname']);
 
         $this->run_in_transaction(function () use ($roleid, $preset): void {
-            $this->update_role_info(
-                $roleid,
-                (string)($preset['name'] ?? ''),
-                $preset['shortname'],
-                (string)($preset['description'] ?? ''),
-                (string)($preset['archetype'] ?? '')
-            );
+            $this->update_role_info($roleid, $preset);
             $this->update_contextlevels($roleid, $preset['contextlevels'] ?? null);
             $this->apply_allows($roleid, $preset);
             $this->update_permissions($roleid, $preset['permissions'] ?? []);
+            $this->trigger_role_updated($roleid);
         });
     }
 
@@ -319,46 +327,49 @@ class role_manager {
     }
 
     /**
-     * Update basic Moodle role information.
+     * Update the name, description and archetype a preset carries; an omitted element keeps its value.
      *
      * @param int $roleid Moodle role id.
-     * @param string $name Visible role name.
-     * @param string $shortname Role shortname.
-     * @param string $description Role description.
-     * @param string $archetype Role archetype.
+     * @param array $preset Parsed and validated preset ({@see self::parse_and_validate_preset()}).
+     * @return void
+     * @throws dml_exception
+     */
+    protected function update_role_info(int $roleid, array $preset): void {
+        global $DB;
+
+        $record = ['id' => $roleid];
+        foreach (['name', 'description', 'archetype'] as $field) {
+            if (isset($preset[$field])) {
+                $record[$field] = (string)$preset[$field];
+            }
+        }
+        if (count($record) > 1) {
+            $DB->update_record('role', (object)$record);
+        }
+    }
+
+    /**
+     * Trigger core's role_updated event with the role as it was saved, context levels included.
      *
+     * @param int $roleid Moodle role id.
      * @return void
      * @throws coding_exception
      * @throws dml_exception
      */
-    protected function update_role_info(
-        int $roleid,
-        string $name,
-        string $shortname,
-        string $description,
-        string $archetype
-    ): void {
+    protected function trigger_role_updated(int $roleid): void {
         global $DB;
 
-        $conditions = [
-            'id' => $roleid,
-            'name' => $name,
-            'description' => $description,
-            'archetype' => $archetype,
-        ];
-
-        $DB->update_record('role', $conditions);
-
+        $role = $DB->get_record('role', ['id' => $roleid], '*', MUST_EXIST);
         \core\event\role_updated::create([
-                'objectid' => $roleid,
-                'context' => \context_system::instance(),
-                'other' => [
-                        'name' => $name,
-                        'shortname' => $shortname,
-                        'description' => $description,
-                        'archetype' => $archetype,
-                        'contextlevels' => get_role_contextlevels($roleid),
-                ],
+            'objectid' => $roleid,
+            'context' => \context_system::instance(),
+            'other' => [
+                'name' => $role->name,
+                'shortname' => $role->shortname,
+                'description' => $role->description,
+                'archetype' => $role->archetype,
+                'contextlevels' => get_role_contextlevels($roleid),
+            ],
         ])->trigger();
     }
 

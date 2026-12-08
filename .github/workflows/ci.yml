@@ -1,131 +1,56 @@
-name: Run all tests
+name: ci
 
-on: [push, pull_request]
+# workflow_dispatch is the manual escape hatch: it lets a run be launched for
+# a push whose commits would otherwise skip CI, without pushing another commit.
+#
+# push is filtered to the branches that are merge targets. Without the filter
+# every push to a feature branch ran the whole pipeline AND the pull_request
+# event ran it again on the same commit - measured at 21 jobs and ~95 billable
+# minutes per run, so exactly double for no extra information. A branch with no
+# pull request open is covered by `mdl ci <repo> --matrix` locally.
+on:
+  push:
+    branches:
+      - main
+      - 'MOODLE_*_STABLE'
+  pull_request:
+  workflow_dispatch:
+
+# Supersede a run when new commits arrive on the same pull request: pushing
+# three fixes in a row otherwise leaves three full pipelines running to the end.
+# Never on main - each merge there is the only run its commit will ever get, and
+# a second merge landing quickly must not cancel the first one's verdict.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Read-only token for every job. uaiblaine/moodle-workflows declares the same
+# block itself; artifact uploads use the runner's own token, not this one.
+permissions:
+  contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:${{ matrix.postgres }}
-        env:
-          POSTGRES_USER: 'postgres'
-          POSTGRES_HOST_AUTH_METHOD: 'trust'
-        ports:
-          - 5432:5432
-        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 3
-      mariadb:
-        image: mariadb:${{ matrix.mariadb }}
-        env:
-          MYSQL_USER: 'root'
-          MYSQL_ALLOW_EMPTY_PASSWORD: "true"
-          MYSQL_CHARACTER_SET_SERVER: "utf8mb4"
-          MYSQL_COLLATION_SERVER: "utf8mb4_unicode_ci"
-        ports:
-          - 3306:3306
-        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-timeout 5s --health-retries 3
-    strategy:
-      fail-fast: false
-      matrix:
-        moodle-branch:
-          - 'MOODLE_403_STABLE'
-          - 'MOODLE_404_STABLE'
-          - 'MOODLE_405_STABLE'
-          - 'MOODLE_500_STABLE'
-          - 'MOODLE_501_STABLE'
-          - 'MOODLE_502_STABLE'
-          - 'MOODLE_503_STABLE'
-        database: ['mariadb', 'pgsql']
-        # Highest supported PHP and lowest supported database versions for each Moodle branch.
-        include:
-          - moodle-branch: 'MOODLE_403_STABLE'
-            php: '8.2'
-            postgres: '13'
-            mariadb: '10.6'
-          - moodle-branch: 'MOODLE_404_STABLE'
-            php: '8.3'
-            postgres: '13'
-            mariadb: '10.6'
-          - moodle-branch: 'MOODLE_405_STABLE'
-            php: '8.3'
-            postgres: '13'
-            mariadb: '10.6'
-          - moodle-branch: 'MOODLE_500_STABLE'
-            php: '8.4'
-            postgres: '14'
-            mariadb: '10.11'
-          - moodle-branch: 'MOODLE_501_STABLE'
-            php: '8.4'
-            postgres: '15'
-            mariadb: '10.11'
-          - moodle-branch: 'MOODLE_502_STABLE'
-            php: '8.4'
-            postgres: '16'
-            mariadb: '10.11'
-          - moodle-branch: 'MOODLE_503_STABLE'
-            php: '8.4'
-            postgres: '17'
-            mariadb: '11.4'
-    steps:
-      - name: Check out repository code
-        uses: actions/checkout@v4
-        with:
-          path: plugin
-
-      - name: Setup PHP environment
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          extensions: mbstring, pgsql, mysqli
-          tools: phpunit
-          ini-values: max_input_vars=5000
-      - name: Deploy moodle-plugin-ci
-        run: |
-          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
-          echo $(cd ci/bin; pwd) >> $GITHUB_PATH
-          echo $(cd ci/vendor/bin; pwd) >> $GITHUB_PATH
-          sudo locale-gen en_AU.UTF-8
-          echo "NVM_DIR=$HOME/.nvm" >> $GITHUB_ENV
-      - name: Install moodle-plugin-ci
-        run: |
-          set -x
-          moodle-plugin-ci install -vvv --plugin ./plugin --db-host=127.0.0.1
-        env:
-          DB: ${{ matrix.database }}
-          MOODLE_BRANCH: ${{ matrix.moodle-branch }}
-
-      - name: Run phplint
-        if: ${{ always() }}
-        run: moodle-plugin-ci phplint
-
-      - name: Run phpcpd
-        if: ${{ always() }}
-        run: moodle-plugin-ci phpcpd || true
-
-      - name: Run phpmd
-        if: ${{ always() }}
-        run: moodle-plugin-ci phpmd
-
-      - name: Run codechecker
-        if: ${{ always() }}
-        run: moodle-plugin-ci codechecker
-
-      - name: Run validate
-        if: ${{ always() }}
-        run: moodle-plugin-ci validate
-
-      - name: Run savepoints
-        if: ${{ always() }}
-        run: moodle-plugin-ci savepoints
-
-      - name: Run phpdoc
-        if: ${{ always() }}
-        run: moodle-plugin-ci phpdoc
-
-      - name: Run phpunit
-        if: ${{ always() }}
-        run: |
-             moodle-plugin-ci phpunit
-             cd moodle
-             vendor/bin/phpunit --fail-on-risky --disallow-test-output --filter tool_dataprivacy_metadata_registry_testcase
-             vendor/bin/phpunit --fail-on-risky --disallow-test-output --testsuite core_privacy_testsuite --filter provider_testcase
+  # One reusable-workflow call per supported Moodle branch (version.php
+  # $plugin->supported) — update these jobs when the supported range changes,
+  # in the same commit as the version.php change. The highest branch runs the
+  # full PHP x DB matrix; older branches run one DB only. PHPUnit and Behat
+  # run on every runtime leg.
+  #
+  # For plugins that depend on sibling plugins, add to each job:
+  #   plugin-dependencies: uaiblaine/moodle-<component>,main
+  #
+  # The jobs call uaiblaine/moodle-workflows (MAH plus the fork's additions). `runner`
+  # sends them to the LAN CI hosts' self-hosted runners when the repository variable
+  # CI_RUNNER is set (`mdl runner add <repo>`); a pull request from a fork always stays on
+  # GitHub's ubuntu-24.04, and the hosts refuse code from forks anyway.
+  #
+  # The call is pinned to a commit of the fork (docs/github-actions-pinning.md): a push to its main must
+  # not reach every plugin's CI, on the LAN hosts and with the secrets a job maps, until it is rolled out.
+  # This file replaces upstream's ci.yml (its own matrix, Moodle 4.3 to 5.3): the fork supports
+  # Moodle 5.3 only, so keep ours when an upstream merge conflicts here.
+  ci-503:
+    name: Moodle 5.03
+    uses: uaiblaine/moodle-workflows/.github/workflows/moodle-plugin-ci.yml@2019f27fc81178fecdd698ccb198ede008eeed7d # main 2026-12-06
+    with:
+      runner: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER || '' }}
+      moodle-core-branch: MOODLE_503_STABLE

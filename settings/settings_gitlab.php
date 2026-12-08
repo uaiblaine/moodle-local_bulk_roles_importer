@@ -48,7 +48,8 @@ $setting = new admin_setting_configtext(
     'local_bulk_roles_importer/gitlaburl',
     new lang_string('label:gitlaburl', 'local_bulk_roles_importer'),
     new lang_string('label:gitlaburl_help', 'local_bulk_roles_importer'),
-    'https://gitlab.com'
+    'https://gitlab.com',
+    PARAM_URL
 );
 $settingsmain->add($setting);
 $settingsmain->hide_if(
@@ -73,7 +74,7 @@ $settingsmain->hide_if(
     'gitlab'
 );
 
-// GitLab - Project id.
+// GitLab - Project path or ID.
 $setting = new admin_setting_configtext(
     'local_bulk_roles_importer/gitlabproject',
     new lang_string('label:gitlabproject', 'local_bulk_roles_importer'),

@@ -43,6 +43,12 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
     /** @var string $importfilepath Uploaded file in a request-specific directory owned by the caller. */
     private string $importfilepath;
 
+    /** @var int Most entries a ZIP may list; a preset per role, so far above any real site. */
+    protected const MAX_ENTRIES = 1000;
+
+    /** @var int Most bytes a ZIP's XML entries may hold unpacked, all of them together. */
+    protected const MAX_UNPACKED_BYTES = 64 * 1024 * 1024;
+
     /**
      * Constructor.
      *
@@ -69,11 +75,12 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
     /**
      * Get roles from the uploaded XML or ZIP file.
      *
-     * ZIP files are extracted next to the upload. The caller owns the directory and removes it.
+     * A ZIP file's XML entries are read in memory; nothing is unpacked to disk. The caller owns the
+     * upload and removes it.
      *
      * @param callable|null $findapplied Not used by this strategy.
      * @return array
-     * @throws moodle_exception If the archive cannot be extracted or the file cannot be read or parsed.
+     * @throws moodle_exception If the archive is over its limits or the file cannot be read or parsed.
      */
     #[\Override]
     public function get_roles(?callable $findapplied = null): array {
@@ -81,19 +88,17 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
 
         $zip = new ZipArchive();
         if ($zip->open($importfilepath) === true) {
-            $extractedfolder = dirname($importfilepath) . DIRECTORY_SEPARATOR . 'extracted_files';
-            $extracted = check_dir_exists($extractedfolder) && $zip->extractTo($extractedfolder);
-            $zip->close();
-            if (!$extracted) {
-                throw new moodle_exception('error:extract_failed', 'local_bulk_roles_importer');
-            }
-
-            $roles = [];
-            foreach ($this->extract_xml_paths_from_directory_recursively($extractedfolder) as $filepath) {
-                $role = $this->process_role_file_from_path($filepath, time());
-                // Show the name inside the ZIP.
-                $role->filename = basename($filepath);
-                $roles[] = $role;
+            try {
+                $roles = [];
+                $bytes = 0;
+                foreach ($this->list_xml_entries_within_limits($zip) as $name) {
+                    $role = $this->process_role_file_from_string($this->read_entry($zip, $name, $bytes), $name, time());
+                    // Show the name inside the ZIP.
+                    $role->filename = basename($name);
+                    $roles[] = $role;
+                }
+            } finally {
+                $zip->close();
             }
             return $roles;
         }
@@ -115,35 +120,76 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
     }
 
     /**
-     * Find XML file paths in a directory recursively.
+     * Count the archive's entries before anything is read, and name its XML entries.
      *
-     * @param string $dirpath
-     * @return array
+     * At most {@see self::MAX_ENTRIES} entries; their size is not taken from the listing, which is
+     * the archive's own claim, but counted by {@see self::read_entry()} as each entry is read. An
+     * entry the listing cannot describe refuses the whole archive.
+     *
+     * @param ZipArchive $zip Open archive.
+     * @return array Names of the XML entries, in archive order.
+     * @throws moodle_exception error:archive_too_large or error:extract_failed.
      */
-    private function extract_xml_paths_from_directory_recursively(string $dirpath): array {
-        if (!is_dir($dirpath)) {
-            return [];
+    protected function list_xml_entries_within_limits(ZipArchive $zip): array {
+        if ($zip->numFiles > static::MAX_ENTRIES) {
+            throw new moodle_exception('error:archive_too_large', 'local_bulk_roles_importer', '', $this->limits());
         }
 
-        $filepaths = [];
-
-        foreach (scandir($dirpath) as $object) {
-            if ($object != "." && $object != "..") {
-                $objectpath = $dirpath . DIRECTORY_SEPARATOR . $object;
-                if (
-                    is_dir($objectpath)
-                    && !is_link($objectpath)
-                ) {
-                    $filepaths = array_merge(
-                        $filepaths,
-                        $this->extract_xml_paths_from_directory_recursively($objectpath),
-                    );
-                } else if (pathinfo($object, PATHINFO_EXTENSION) === 'xml') {
-                    $filepaths[] = $objectpath;
-                }
+        $names = [];
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $stat = $zip->statIndex($i);
+            if ($stat === false) {
+                throw new moodle_exception('error:extract_failed', 'local_bulk_roles_importer');
+            }
+            if (strtolower(pathinfo($stat['name'], PATHINFO_EXTENSION)) === 'xml' && !str_ends_with($stat['name'], '/')) {
+                $names[] = $stat['name'];
             }
         }
+        return $names;
+    }
 
-        return $filepaths;
+    /**
+     * The archive limits, as the error:archive_too_large string shows them.
+     *
+     * @return \stdClass files and size.
+     */
+    protected function limits(): \stdClass {
+        return (object)['files' => static::MAX_ENTRIES, 'size' => display_size(static::MAX_UNPACKED_BYTES)];
+    }
+
+    /**
+     * Read one entry, counting what it really unpacks to against {@see self::MAX_UNPACKED_BYTES}.
+     *
+     * The size an entry declares in the archive is not what its compressed data unpacks to, so the
+     * limit is applied to the bytes read, across all entries of the archive.
+     *
+     * @param ZipArchive $zip Open archive.
+     * @param string $name Entry name.
+     * @param int $bytes Bytes read from the archive so far; increased by this entry.
+     * @return string Entry content.
+     * @throws moodle_exception error:archive_too_large or error:extract_failed.
+     */
+    protected function read_entry(ZipArchive $zip, string $name, int &$bytes): string {
+        $stream = $zip->getStream($name);
+        if ($stream === false) {
+            throw new moodle_exception('error:extract_failed', 'local_bulk_roles_importer');
+        }
+        $content = '';
+        try {
+            while (!feof($stream)) {
+                $chunk = fread($stream, 65536);
+                if ($chunk === false) {
+                    throw new moodle_exception('error:extract_failed', 'local_bulk_roles_importer');
+                }
+                $bytes += strlen($chunk);
+                if ($bytes > static::MAX_UNPACKED_BYTES) {
+                    throw new moodle_exception('error:archive_too_large', 'local_bulk_roles_importer', '', $this->limits());
+                }
+                $content .= $chunk;
+            }
+        } finally {
+            fclose($stream);
+        }
+        return $content;
     }
 }

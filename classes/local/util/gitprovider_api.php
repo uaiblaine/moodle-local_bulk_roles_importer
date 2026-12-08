@@ -61,6 +61,21 @@ abstract class gitprovider_api implements gitprovider_api_interface {
     /** @var stdClass|null $head Cached head commit of the configured branch. */
     private ?stdClass $head = null;
 
+    /** @var int Seconds one request may take, the connection included. */
+    protected const TIMEOUT = 60;
+
+    /** @var int Seconds allowed to establish the connection. */
+    protected const CONNECT_TIMEOUT = 20;
+
+    /** @var int Largest response body accepted, in bytes; a recursive tree listing is the largest answer. */
+    protected const MAX_BYTES = 32 * 1024 * 1024;
+
+    /** @var int Redirects followed, all within the configured origin. */
+    protected const MAX_REDIRECTS = 3;
+
+    /** @var int[] HTTP statuses that carry a Location to follow. */
+    protected const REDIRECT_CODES = [301, 302, 303, 307, 308];
+
     /**
      * Construct method.
      */
@@ -87,12 +102,22 @@ abstract class gitprovider_api implements gitprovider_api_interface {
     abstract protected function set_url(): void;
 
     /**
-     * Get url.
+     * Get the configured API URL, always over https.
+     *
+     * The access token travels in a request header, so an http URL, or one without a scheme, is asked
+     * over https instead of sending the token in clear; a server without TLS gives no answer.
      *
      * @return string
      */
     protected function get_url(): string {
-        return rtrim($this->url, '/');
+        $url = rtrim($this->url, '/');
+        if (preg_match('~^http://~i', $url)) {
+            $url = 'https://' . substr($url, 7);
+        } else if ($url !== '' && !preg_match('~^[a-z][a-z0-9+.-]*://~i', $url)) {
+            // A URL setting accepts a value without a scheme, which libcurl would ask over http.
+            $url = 'https://' . $url;
+        }
+        return $url;
     }
 
     /**
@@ -186,35 +211,125 @@ abstract class gitprovider_api implements gitprovider_api_interface {
     }
 
     /**
-     * Perform a GET request.
+     * Perform one GET request, without following redirects.
      *
-     * Kept separate so tests can replace the transport.
+     * Kept separate so tests can replace the transport. Core's \curl would follow a redirect itself and
+     * send the authentication header to wherever it points, so redirects are left to {@see self::request()},
+     * which follows only those that stay within the configured origin. The body is capped at
+     * {@see self::MAX_BYTES} as it arrives: the request offers no compression and keeps decoding off,
+     * so the bytes counted are the bytes kept.
      *
      * @param string $url Full URL.
-     * @return stdClass Object with status (int), body (string) and error (string).
+     * @return stdClass Object with status (int), body (string), error (string) and location (string,
+     *     the Location header of a redirect, empty otherwise).
      */
     protected function http_get(string $url): stdClass {
         $curl = new \curl();
         $curl->setHeader($this->get_headers());
-        $body = $curl->get($url);
+        $body = $curl->get($url, [], $this->curl_options());
         $info = $curl->get_info();
+
+        $location = '';
+        foreach ((array)$curl->getResponse() as $name => $value) {
+            if (strtolower((string)$name) === 'location') {
+                $location = trim(is_array($value) ? (string)end($value) : (string)$value);
+            }
+        }
+
+        $error = $curl->get_errno() ? (string)$curl->error : '';
+        $body = is_string($body) ? $body : '';
+        if ($error === '' && strlen($body) > static::MAX_BYTES) {
+            $error = 'response larger than ' . display_size(static::MAX_BYTES);
+        }
 
         return (object)[
             'status' => (int)($info['http_code'] ?? 0),
-            'body' => is_string($body) ? $body : '',
-            'error' => $curl->get_errno() ? (string)$curl->error : '',
+            'body' => $body,
+            'error' => $error,
+            'location' => $location,
         ];
+    }
+
+    /**
+     * Options of every request: no redirect followed by \curl, bounded time and size, no compression.
+     *
+     * @return array \curl options keyed by constant name.
+     */
+    protected function curl_options(): array {
+        return [
+            'CURLOPT_FOLLOWLOCATION' => 0,
+            'CURLOPT_TIMEOUT' => static::TIMEOUT,
+            'CURLOPT_CONNECTTIMEOUT' => static::CONNECT_TIMEOUT,
+            'CURLOPT_ENCODING' => 'identity',
+            'CURLOPT_HTTP_CONTENT_DECODING' => 0,
+            'CURLOPT_NOPROGRESS' => false,
+            'CURLOPT_PROGRESSFUNCTION' => function ($handle, $downloadtotal, $downloaded): int {
+                // A non-zero answer aborts the transfer.
+                return ($downloaded > static::MAX_BYTES) ? 1 : 0;
+            },
+        ];
+    }
+
+    /**
+     * The origin of a URL: scheme, host and port, with the scheme's default port made explicit.
+     *
+     * @param string $url Absolute URL.
+     * @return string Origin, or an empty string when the URL has no http(s) scheme or no host.
+     */
+    protected function origin_of(string $url): string {
+        $parts = parse_url($url);
+        $scheme = strtolower($parts['scheme'] ?? '');
+        if (!in_array($scheme, ['http', 'https'], true) || empty($parts['host']) || isset($parts['user'])) {
+            return '';
+        }
+        $port = (int)($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
+        return $scheme . '://' . strtolower(rtrim($parts['host'], '.')) . ':' . $port;
+    }
+
+    /**
+     * The URL a redirect points to, when it stays within the configured API origin.
+     *
+     * A relative Location is resolved against the configured origin; any other answer (another host,
+     * scheme or port, credentials in the URL, no Location) is not followed, so the token is never sent
+     * outside the origin the administrator configured.
+     *
+     * @param string $location Location header of the redirect.
+     * @return string Absolute URL to request next, or an empty string when the redirect is not followed.
+     */
+    protected function redirect_target(string $location): string {
+        $base = $this->get_url();
+        if (str_starts_with($location, '/') && !str_starts_with($location, '//')) {
+            $parts = parse_url($base);
+            $location = $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '')
+                . $location;
+        }
+        $origin = $this->origin_of($location);
+        return ($origin !== '' && $origin === $this->origin_of($base)) ? $location : '';
     }
 
     /**
      * Perform a GET request and return the body of a successful response.
      *
+     * Redirects are followed one at a time, at most {@see self::MAX_REDIRECTS}, and only within the
+     * configured origin ({@see self::redirect_target()}).
+     *
      * @param string $url Full URL.
      * @return string
-     * @throws provider_exception On transport errors and non-200 responses.
+     * @throws provider_exception On transport errors, non-200 responses and redirects that are not followed.
      */
     protected function request(string $url): string {
         $response = $this->http_get($url);
+        for ($hop = 0; $response->error === '' && in_array($response->status, static::REDIRECT_CODES, true); $hop++) {
+            $target = ($hop < static::MAX_REDIRECTS) ? $this->redirect_target((string)($response->location ?? '')) : '';
+            if ($target === '') {
+                throw new provider_exception('error:provider_redirect', (object)[
+                    'endpoint' => $this->describe_endpoint($url),
+                    'status' => $response->status,
+                ]);
+            }
+            $url = $target;
+            $response = $this->http_get($url);
+        }
         if ($response->status !== 200 || $response->error !== '') {
             $message = ($response->error !== '') ? $response->error : $this->extract_error_message($response->body);
             throw new provider_exception('error:provider_request', (object)[

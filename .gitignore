@@ -1,0 +1,9 @@
+# Fleet additions
+.DS_Store
+.vscode/
+.idea/
+.claude/
+node_modules/
+vendor/
+package.json
+package-lock.json

@@ -48,7 +48,8 @@ $setting = new admin_setting_configtext(
     'local_bulk_roles_importer/githuburl',
     new lang_string('label:githuburl', 'local_bulk_roles_importer'),
     new lang_string('label:githuburl_help', 'local_bulk_roles_importer'),
-    'https://api.github.com'
+    'https://api.github.com',
+    PARAM_URL
 );
 $settingsmain->add($setting);
 $settingsmain->hide_if(
@@ -73,7 +74,7 @@ $settingsmain->hide_if(
     'github'
 );
 
-// GitHub - Project id.
+// GitHub - Project path.
 $setting = new admin_setting_configtext(
     'local_bulk_roles_importer/githubproject',
     new lang_string('label:githubproject', 'local_bulk_roles_importer'),
