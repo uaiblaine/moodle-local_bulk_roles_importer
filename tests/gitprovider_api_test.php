@@ -581,6 +581,9 @@ final class gitprovider_api_test extends advanced_testcase {
         $toolarge = false;
         $this->assertSame(1, $abort(null, 101, 0));
         $this->assertTrue($toolarge);
+        // A call with zeros after the abort, as libcurl may make while tearing down, keeps the reason.
+        $abort(null, 0, 0);
+        $this->assertTrue($toolarge);
     }
 
     /**

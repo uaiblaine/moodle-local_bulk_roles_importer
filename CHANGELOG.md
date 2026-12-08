@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- An aborted oversize Git response keeps its "response larger than" message when libcurl calls the
+  progress callback again while tearing the transfer down.
+
 ### Security
 
 - Git requests verify the server's TLS certificate (core's `\curl` does not unless asked), so the

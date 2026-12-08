@@ -333,7 +333,7 @@ abstract class gitprovider_api implements gitprovider_api_interface {
      * server that answers for the host.
      *
      * @param int $maxbytes Largest body accepted.
-     * @param bool $toolarge Set to true when the transfer is aborted for its size.
+     * @param bool $toolarge Set to true when the transfer is aborted for its size, and never reset by the callback.
      * @return array \curl options keyed by constant name.
      */
     protected function curl_options(int $maxbytes, bool &$toolarge): array {
@@ -348,7 +348,8 @@ abstract class gitprovider_api implements gitprovider_api_interface {
             'CURLOPT_NOPROGRESS' => false,
             'CURLOPT_PROGRESSFUNCTION' => function ($handle, $downloadtotal, $downloaded) use ($maxbytes, &$toolarge): int {
                 // A non-zero answer aborts the transfer; a body announced over the cap is not waited for.
-                $toolarge = ($downloadtotal > $maxbytes || $downloaded > $maxbytes);
+                // Once set, the flag stays: libcurl may call again with zeros while it tears the transfer down.
+                $toolarge = $toolarge || $downloadtotal > $maxbytes || $downloaded > $maxbytes;
                 return $toolarge ? 1 : 0;
             },
         ];
