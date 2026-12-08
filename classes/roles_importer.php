@@ -83,6 +83,9 @@ class roles_importer {
     /** @var int $gitfailures Git files that need to be retried after a fetch or write failure. */
     private int $gitfailures = 0;
 
+    /** @var array|null Shortnames an import may write, as keys; null when every role may be written. */
+    private ?array $allowedroles = null;
+
     /** @var revision_store $revisionstore Last applied revision of each Git role file. */
     private revision_store $revisionstore;
 
@@ -222,6 +225,7 @@ class roles_importer {
     private function process_import(array $roles, ?string $sourcekey): void {
         $this->counts = ['created' => 0, 'updated' => 0, 'unchanged' => 0, 'failed' => 0];
         $this->gitfailures = 0;
+        $this->allowedroles = self::read_allowed_roles();
 
         $this->process_new_roles($roles);
         $this->process_updated_roles($roles);
@@ -309,6 +313,17 @@ class roles_importer {
             }
             $role->shortname = $shortname;
 
+            // A role outside the "Allowed roles" setting is neither created nor updated.
+            if ($this->allowedroles !== null && !isset($this->allowedroles[$shortname])) {
+                $role->notallowed = true;
+                $this->log_with_separators(
+                    '   ' . get_string('log:role_not_allowed', 'local_bulk_roles_importer', $shortname),
+                    false,
+                    true
+                );
+                continue;
+            }
+
             // Two files for one role would each overwrite the other, in an order nobody chose.
             if (isset($seen[$shortname])) {
                 $role->failed = true;
@@ -328,7 +343,7 @@ class roles_importer {
 
             // New roles are fully written here; pass two only links their allow lists.
             try {
-                $this->rolemanager->create_role_from_xml($role->xml);
+                $this->rolemanager->create_role_from_xml($role->xml, $shortname);
             } catch (\Throwable $e) {
                 $role->failed = true;
                 $this->count_git_failure($role);
@@ -354,7 +369,7 @@ class roles_importer {
     private function process_updated_roles(array $roles): void {
         foreach ($roles as $role) {
             // Already reported in the first pass.
-            if (!empty($role->failed)) {
+            if (!empty($role->failed) || !empty($role->notallowed)) {
                 continue;
             }
 
@@ -441,6 +456,33 @@ class roles_importer {
             $message .= ' ' . get_string('log:rolled_back', 'local_bulk_roles_importer');
         }
         $this->log_with_separators($message, false, true);
+    }
+
+    /**
+     * The shortnames the "Allowed roles" setting lists, normalised as preset shortnames are.
+     *
+     * A setting that lists nothing usable (every entry cleans to nothing) allows no role, never every role.
+     *
+     * @return array|null Shortnames as keys, or null when the setting is empty and every role may be written.
+     */
+    private static function read_allowed_roles(): ?array {
+        $setting = trim((string)get_config('local_bulk_roles_importer', 'allowedroles'));
+        if ($setting === '') {
+            return null;
+        }
+        $entries = preg_split('~[\s,]+~', $setting);
+        if ($entries === false) {
+            // A setting that cannot be read allows nothing.
+            return [];
+        }
+        $allowed = [];
+        foreach ($entries as $entry) {
+            $shortname = role_manager::normalise_shortname($entry);
+            if ($shortname !== '') {
+                $allowed[$shortname] = true;
+            }
+        }
+        return $allowed;
     }
 
     /**

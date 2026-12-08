@@ -80,7 +80,8 @@ setup script: attach `moodle-dev` and run `bash cloud/setup.sh` from it. See
 ## Code layout
 
 ```
-import_from_file.php                   upload page (moodle/site:config): XML or ZIP -> roles_importer('web')
+import_from_file.php                   upload page (local\access): XML or ZIP -> roles_importer('web')
+classes/local/access.php               who may manage imports: site:config AND role:manage (page and settings)
 classes/roles_importer.php             the import: lock, two passes (create, then update/link), log, counts
 classes/task/import_roles.php          scheduled task (04:00): the configured Git source
 classes/local/util/role_manager.php    writes a parsed preset into core's role tables, in a transaction
@@ -104,7 +105,12 @@ settings.php, settings/                admin settings (Users > Permissions)
   host change, and GitLab's token header is `PRIVATE-TOKEN`. `gitprovider_api::request()` follows
   redirects itself within the configured origin.
 - **The Git repository is a site-administrator-equivalent trust root** (README "Who controls the
-  roles"): built-in roles are written as the file says. Narrowing that is an owner decision.
+  roles"). The "Allowed roles" setting (`roles_importer::read_allowed_roles()`) narrows which roles
+  either source writes; an allowed role is still written as its file says.
+- **A role name another role has is refused before any write** (`role_manager::require_free_role_name()`),
+  mirroring core's role form check; a Git file refused for it counts as a failed run on purpose.
+- **Every door asks `local\access`**: a new page or settings page calls it (pinned by
+  `tests/local/access_test.php`).
 
 ## Testing notes
 

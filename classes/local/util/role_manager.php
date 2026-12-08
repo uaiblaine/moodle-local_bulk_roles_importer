@@ -145,11 +145,51 @@ class role_manager {
                 $preset[$field] = clean_param((string)$preset[$field], $type);
             }
         }
+        if (isset($preset['name'])) {
+            // A role name is one line, as core's form field is; a line break would also forge lines in the import log.
+            $preset['name'] = trim(preg_replace('~[\r\n\t\v\f ]+~', ' ', $preset['name']));
+        }
         if (isset($preset['archetype']) && !array_key_exists((string)$preset['archetype'], get_role_archetypes())) {
             $preset['archetype'] = ($preset['archetype'] === '') ? '' : null;
         }
 
         return $preset;
+    }
+
+    /**
+     * Refuse a preset whose role name another role already has, suggesting a free one.
+     *
+     * Mirrors the name check of core's role form (define_role_table_advanced::read_submitted_permissions()):
+     * the same comparison, so the database's collation decides as it does there, and an empty name,
+     * which shows the archetype's localised name, is never a duplicate. Runs before any write.
+     *
+     * @param array $preset Parsed preset; an omitted name keeps the role's own and is not checked.
+     * @param int $roleid The role being updated, or 0 for a new one.
+     * @return void
+     * @throws moodle_exception error:duplicate_role_name
+     */
+    protected function require_free_role_name(array $preset, int $roleid): void {
+        global $DB;
+
+        $name = (string)($preset['name'] ?? '');
+        if ($name === '') {
+            return;
+        }
+        $other = $DB->get_record_select('role', 'name = ? AND id <> ?', [$name, $roleid], 'id, shortname', IGNORE_MULTIPLE);
+        if (!$other) {
+            return;
+        }
+
+        $base = $name . ' (' . $preset['shortname'] . ')';
+        $suggestion = $base;
+        for ($n = 2; $DB->record_exists_select('role', 'name = ? AND id <> ?', [$suggestion, $roleid]); $n++) {
+            $suggestion = $base . ' ' . $n;
+        }
+        throw new moodle_exception('error:duplicate_role_name', 'local_bulk_roles_importer', '', (object)[
+            'name' => $name,
+            'other' => $other->shortname,
+            'suggestion' => $suggestion,
+        ]);
     }
 
     /**
@@ -208,17 +248,22 @@ class role_manager {
      * this one in the same batch.
      *
      * @param string $xml Role definition xml.
-     *
+     * @param string|null $shortname The shortname the caller decided on (the importer checks it against
+     *     the "Allowed roles" setting); the preset's own must be the same.
      * @return int New role id.
      * @throws moodle_exception
      */
-    public function create_role_from_xml(string $xml): int {
+    public function create_role_from_xml(string $xml, ?string $shortname = null): int {
         global $DB;
 
         $preset = $this->parse_and_validate_preset($xml);
+        if ($shortname !== null && $preset['shortname'] !== $shortname) {
+            throw new moodle_exception('error:shortname_mismatch', 'local_bulk_roles_importer', '', $shortname);
+        }
         if ($DB->record_exists('role', ['shortname' => $preset['shortname']])) {
             throw new moodle_exception('error:shortname_exists', 'local_bulk_roles_importer', '', $preset['shortname']);
         }
+        $this->require_free_role_name($preset, 0);
 
         $roleid = 0;
         $this->run_in_transaction(function () use ($preset, &$roleid): void {
@@ -282,6 +327,7 @@ class role_manager {
     public function update_role_from_xml(int $roleid, string $xml, ?array $allowlists = null): void {
         $preset = ($allowlists ?? []) + $this->parse_and_validate_preset($xml);
         $this->validate_target_role($roleid, $preset['shortname']);
+        $this->require_free_role_name($preset, $roleid);
 
         $this->run_in_transaction(function () use ($roleid, $preset): void {
             $this->update_role_info($roleid, $preset);
@@ -307,6 +353,7 @@ class role_manager {
     public function update_role_allows_from_xml(int $roleid, string $xml, ?array $allowlists = null): void {
         $preset = ($allowlists ?? []) + $this->parse_and_validate_preset($xml);
         $this->validate_target_role($roleid, $preset['shortname']);
+        $this->require_free_role_name($preset, $roleid);
 
         $this->run_in_transaction(function () use ($roleid, $preset): void {
             $this->apply_allows($roleid, $preset);

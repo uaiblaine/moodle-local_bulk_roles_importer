@@ -24,9 +24,12 @@
  * @license     https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+use local_bulk_roles_importer\local\access;
+
 defined('MOODLE_INTERNAL') || die();
 
-if ($hassiteconfig) {
+// The source and the upload define roles, so they need moodle/role:manage as well.
+if ($hassiteconfig && access::can_manage()) {
     $settingsmain = new admin_settingpage(
         'local_bulk_roles_importer_settings_main',
         new lang_string('settings:pagetitlemain', 'local_bulk_roles_importer')

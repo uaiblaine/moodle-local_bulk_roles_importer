@@ -938,4 +938,116 @@ final class roles_importer_test extends advanced_testcase {
             $this->assertStringContainsString(get_string('error:duplicate_shortname', 'local_bulk_roles_importer'), $output);
         }
     }
+
+    /**
+     * Run a file import of the given presets.
+     *
+     * @param array $presets Map of entry name => preset XML.
+     * @param string $mode Logging style: web or task.
+     * @return string Output.
+     */
+    private function import_zip(array $presets, string $mode = 'web'): string {
+        $path = make_request_directory() . DIRECTORY_SEPARATOR . 'import_roles_file';
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($path, \ZipArchive::CREATE));
+        foreach ($presets as $name => $xml) {
+            $zip->addFromString($name, $xml);
+        }
+        $zip->close();
+
+        $importer = new roles_importer($mode);
+        $importer->set_import_filename('roles.zip');
+        $importer->set_import_filepath($path);
+        ob_start();
+        try {
+            $importer->import_roles('file');
+        } finally {
+            $output = ob_get_clean();
+        }
+        return $output;
+    }
+
+    /**
+     * A role preset with its own name.
+     *
+     * @param string $shortname Shortname.
+     * @param string|null $name Name, by default one of its own.
+     * @return string
+     */
+    private function named_preset(string $shortname, ?string $name = null): string {
+        return '<?xml version="1.0" encoding="UTF-8"?><role><shortname>' . $shortname . '</shortname><name>'
+            . ($name ?? 'Role ' . $shortname) . '</name><permissions></permissions></role>';
+    }
+
+    /**
+     * Only the roles the "Allowed roles" setting lists are written; an empty setting allows every role.
+     *
+     * @return void
+     */
+    public function test_allowed_roles_limit_what_an_import_writes(): void {
+        global $DB;
+
+        $presets = [
+            'alpha.xml' => $this->named_preset('alpha'),
+            'beta.xml' => $this->named_preset('beta'),
+            'gamma.xml' => $this->named_preset('gamma'),
+        ];
+        set_config('allowedroles', " Alpha\n\nbeta, delta\n", 'local_bulk_roles_importer');
+        $output = $this->import_zip($presets);
+
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'alpha']));
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'beta']));
+        $this->assertFalse($DB->record_exists('role', ['shortname' => 'gamma']));
+        $this->assertStringContainsString(s(get_string('log:role_not_allowed', 'local_bulk_roles_importer', 'gamma')), $output);
+        $this->assertStringContainsString('Created: 2, updated: 0, unchanged: 0, failed: 0', $output);
+
+        // An existing role outside the list is not updated either.
+        $before = $DB->get_field('role', 'name', ['shortname' => 'editingteacher']);
+        $output = $this->import_zip(['teacher.xml' => $this->named_preset('editingteacher', 'Rewritten')]);
+        $this->assertSame($before, $DB->get_field('role', 'name', ['shortname' => 'editingteacher']));
+
+        // A list with nothing usable in it allows no role, not every role.
+        set_config('allowedroles', '!!! é @@', 'local_bulk_roles_importer');
+        $this->import_zip($presets);
+        $this->assertFalse($DB->record_exists('role', ['shortname' => 'gamma']));
+
+        // Control: with the setting empty, the same import writes every role.
+        set_config('allowedroles', '', 'local_bulk_roles_importer');
+        $this->import_zip($presets);
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'gamma']));
+    }
+
+    /**
+     * A preset whose role name another role has is refused with a suggestion, on the web and in the task log.
+     *
+     * @return void
+     */
+    public function test_duplicate_role_name_is_refused_on_the_web_and_in_the_task(): void {
+        global $DB;
+
+        create_role('Taken name', 'holder', '');
+        $expected = get_string('error:duplicate_role_name', 'local_bulk_roles_importer', (object)[
+            'name' => 'Taken name',
+            'other' => 'holder',
+            'suggestion' => 'Taken name (newcomer)',
+        ]);
+
+        foreach (['web' => s($expected), 'task' => $expected] as $mode => $message) {
+            $output = $this->import_zip(['newcomer.xml' => $this->named_preset('newcomer', 'Taken name')], $mode);
+            $this->assertStringContainsString($message, $output, $mode);
+            $this->assertStringContainsString('failed: 1', $output, $mode);
+            $this->assertFalse($DB->record_exists('role', ['shortname' => 'newcomer']), $mode);
+        }
+
+        // Two new files of one import with one name: the second is refused.
+        $output = $this->import_zip([
+            'a.xml' => $this->named_preset('firstnew', 'Same new name'),
+            'b.xml' => $this->named_preset('secondnew', 'Same new name'),
+        ]);
+        $this->assertStringContainsString('Created: 1, updated: 0, unchanged: 0, failed: 1', $output);
+
+        // Control: renamed as suggested, the preset is imported.
+        $this->import_zip(['newcomer.xml' => $this->named_preset('newcomer', 'Taken name (newcomer)')]);
+        $this->assertTrue($DB->record_exists('role', ['shortname' => 'newcomer']));
+    }
 }

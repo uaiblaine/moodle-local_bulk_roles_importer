@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- The upload page and the plugin's settings need `moodle/role:manage` as well as
+  `moodle/site:config`, as core's role editor does.
+- New setting **Allowed roles**: the shortnames an import may create or update, from a file or
+  from Git; a preset for any other role is skipped and logged. Empty allows every role; a list
+  with no valid shortname in it allows none.
+- A preset whose role name another role already has is refused, as core's role form refuses it;
+  the log names the other role and suggests a free name, on the upload page and in the scheduled
+  task's output. A role name is kept on one line, so it cannot add lines to the import log.
+
 ## [1.1.0+uai.1] - 2026-12-08
 
 Fork of upstream 1.1.0 (AGILEDROP `main` 18d3474) for Moodle 5.3.
