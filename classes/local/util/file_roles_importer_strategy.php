@@ -49,6 +49,12 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
     /** @var int Most bytes a ZIP's XML entries may hold unpacked, all of them together. */
     protected const MAX_UNPACKED_BYTES = 64 * 1024 * 1024;
 
+    /** @var int Most bytes one role file may hold, alone or inside a ZIP, as a Git import allows. */
+    protected const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+    /** @var int Largest upload the form offers to take: a ZIP no larger than what it may unpack to. */
+    public const MAX_UPLOAD_BYTES = self::MAX_UNPACKED_BYTES;
+
     /**
      * Constructor.
      *
@@ -91,8 +97,8 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
             try {
                 $roles = [];
                 $bytes = 0;
-                foreach ($this->list_xml_entries_within_limits($zip) as $name) {
-                    $role = $this->process_role_file_from_string($this->read_entry($zip, $name, $bytes), $name, time());
+                foreach ($this->list_xml_entries_within_limits($zip) as $index => $name) {
+                    $role = $this->process_role_file_from_string($this->read_entry($zip, $index, $name, $bytes), $name, time());
                     // Show the name inside the ZIP.
                     $role->filename = basename($name);
                     $roles[] = $role;
@@ -103,7 +109,19 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
             return $roles;
         }
 
-        $xml = is_file($importfilepath) && is_readable($importfilepath) ? @file_get_contents($importfilepath) : false;
+        $size = is_file($importfilepath) && is_readable($importfilepath) ? filesize($importfilepath) : false;
+        if ($size === false) {
+            throw new moodle_exception('error:cannot_read_upload', 'local_bulk_roles_importer');
+        }
+        if ($size > static::MAX_FILE_BYTES) {
+            throw new moodle_exception(
+                'error:upload_too_large',
+                'local_bulk_roles_importer',
+                '',
+                display_size(static::MAX_FILE_BYTES)
+            );
+        }
+        $xml = @file_get_contents($importfilepath);
         if ($xml === false) {
             throw new moodle_exception('error:cannot_read_upload', 'local_bulk_roles_importer');
         }
@@ -127,7 +145,8 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
      * entry the listing cannot describe refuses the whole archive.
      *
      * @param ZipArchive $zip Open archive.
-     * @return array Names of the XML entries, in archive order.
+     * @return array Names of the XML entries keyed by their index, in archive order; two entries may
+     *     share a name, so they are read by index.
      * @throws moodle_exception error:archive_too_large or error:extract_failed.
      */
     protected function list_xml_entries_within_limits(ZipArchive $zip): array {
@@ -142,7 +161,7 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
                 throw new moodle_exception('error:extract_failed', 'local_bulk_roles_importer');
             }
             if (strtolower(pathinfo($stat['name'], PATHINFO_EXTENSION)) === 'xml' && !str_ends_with($stat['name'], '/')) {
-                $names[] = $stat['name'];
+                $names[$i] = $stat['name'];
             }
         }
         return $names;
@@ -158,19 +177,34 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
     }
 
     /**
-     * Read one entry, counting what it really unpacks to against {@see self::MAX_UNPACKED_BYTES}.
+     * The refusal of a role file over {@see self::MAX_FILE_BYTES}.
+     *
+     * @param string $file File or entry name.
+     * @return moodle_exception
+     */
+    protected function file_too_large(string $file): moodle_exception {
+        return new moodle_exception('error:upload_file_too_large', 'local_bulk_roles_importer', '', (object)[
+            'file' => $file,
+            'size' => display_size(static::MAX_FILE_BYTES),
+        ]);
+    }
+
+    /**
+     * Read one entry, counting what it really unpacks to against {@see self::MAX_FILE_BYTES} and
+     * {@see self::MAX_UNPACKED_BYTES}.
      *
      * The size an entry declares in the archive is not what its compressed data unpacks to, so the
-     * limit is applied to the bytes read, across all entries of the archive.
+     * limits are applied to the bytes read: this entry's, and all entries' of the archive together.
      *
      * @param ZipArchive $zip Open archive.
-     * @param string $name Entry name.
+     * @param int $index Entry index.
+     * @param string $name Entry name, for messages.
      * @param int $bytes Bytes read from the archive so far; increased by this entry.
      * @return string Entry content.
-     * @throws moodle_exception error:archive_too_large or error:extract_failed.
+     * @throws moodle_exception error:archive_too_large, error:upload_file_too_large or error:extract_failed.
      */
-    protected function read_entry(ZipArchive $zip, string $name, int &$bytes): string {
-        $stream = $zip->getStream($name);
+    protected function read_entry(ZipArchive $zip, int $index, string $name, int &$bytes): string {
+        $stream = $zip->getStreamIndex($index);
         if ($stream === false) {
             throw new moodle_exception('error:extract_failed', 'local_bulk_roles_importer');
         }
@@ -186,6 +220,9 @@ class file_roles_importer_strategy implements roles_importer_strategy_interface 
                     throw new moodle_exception('error:archive_too_large', 'local_bulk_roles_importer', '', $this->limits());
                 }
                 $content .= $chunk;
+                if (strlen($content) > static::MAX_FILE_BYTES) {
+                    throw $this->file_too_large(basename($name));
+                }
             }
         } finally {
             fclose($stream);

@@ -289,4 +289,70 @@ final class file_roles_importer_strategy_test extends advanced_testcase {
         $this->assertTrue($DB->record_exists('role', ['shortname' => 'in2']));
         $this->assertSame(['import_roles_file'], array_values(array_diff(scandir(dirname($path)), ['.', '..'])));
     }
+
+    /**
+     * One role file over the per-file limit refuses the upload, alone or inside a ZIP.
+     *
+     * @return void
+     */
+    public function test_role_file_over_its_limit_is_refused(): void {
+        $this->resetAfterTest();
+        $strategy = fn(string $path): file_roles_importer_strategy => new class ($path) extends file_roles_importer_strategy {
+            /** @var int Lowered per-file limit. */
+            protected const MAX_FILE_BYTES = 300;
+        };
+        $padded = fn(string $shortname, int $size): string => str_pad($this->role_xml($shortname), $size);
+        $refused = function (string $path, string $errorcode) use ($strategy): void {
+            try {
+                $strategy($path)->get_roles();
+                $this->fail('A role file over the limit was read.');
+            } catch (moodle_exception $e) {
+                $this->assertSame($errorcode, $e->errorcode);
+            }
+        };
+
+        $refused($this->make_upload($padded('single', 301)), 'error:upload_too_large');
+        $refused($this->make_zip(['a.xml' => $padded('a', 100), 'b.xml' => $padded('b', 301)]), 'error:upload_file_too_large');
+
+        // Control: files of exactly the limit are read.
+        $this->assertCount(1, $strategy($this->make_upload($padded('single', 300)))->get_roles());
+        $zip = $this->make_zip(['a.xml' => $padded('a', 300), 'b.xml' => $padded('b', 300)]);
+        $this->assertCount(2, $strategy($zip)->get_roles());
+    }
+
+    /**
+     * Two ZIP entries with one name are each read, not the first one twice.
+     *
+     * @return void
+     */
+    public function test_zip_entries_are_read_by_position(): void {
+        $this->resetAfterTest();
+        $path = $this->make_zip(['a.xml' => $this->role_xml('first'), 'b.xml' => $this->role_xml('other')]);
+        // Rename the second entry to the first one's name in both headers; the names have the same length.
+        $bytes = file_get_contents($path);
+        $this->assertSame(2, substr_count($bytes, 'b.xml'));
+        file_put_contents($path, str_replace('b.xml', 'a.xml', $bytes));
+
+        $roles = (new file_roles_importer_strategy($path))->get_roles();
+        $this->assertSame(['first', 'other'], array_column(array_map(fn($role) => (array)$role, $roles), 'shortname'));
+    }
+
+    /**
+     * A shortname in a CDATA section is read as core reads it; a document with a DOCTYPE is not a preset.
+     *
+     * @return void
+     */
+    public function test_shortname_cdata_and_doctype(): void {
+        $this->resetAfterTest();
+        $roles = (new file_roles_importer_strategy($this->make_upload(
+            '<?xml version="1.0" encoding="UTF-8"?><role><shortname><![CDATA[cdatarole]]></shortname></role>'
+        )))->get_roles();
+        $this->assertSame('cdatarole', $roles[0]->shortname);
+
+        $roles = (new file_roles_importer_strategy($this->make_upload(
+            '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE role [<!ENTITY x "y">]><role><shortname>doc</shortname></role>'
+        )))->get_roles();
+        $this->assertTrue($roles[0]->invalid);
+        $this->assertObjectNotHasProperty('shortname', $roles[0]);
+    }
 }

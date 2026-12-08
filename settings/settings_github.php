@@ -60,11 +60,11 @@ $settingsmain->hide_if(
 );
 
 // GitHub - Auth token.
-$setting = new admin_setting_configpasswordunmask(
+// Encrypted at rest with the site's key and never sent back to the browser.
+$setting = new admin_setting_encryptedpassword(
     'local_bulk_roles_importer/githubtoken',
     new lang_string('label:githubtoken', 'local_bulk_roles_importer'),
-    new lang_string('label:githubtoken_help', 'local_bulk_roles_importer'),
-    ''
+    new lang_string('label:githubtoken_help', 'local_bulk_roles_importer')
 );
 $settingsmain->add($setting);
 $settingsmain->hide_if(
@@ -79,7 +79,7 @@ $setting = new admin_setting_configtext(
     'local_bulk_roles_importer/githubproject',
     new lang_string('label:githubproject', 'local_bulk_roles_importer'),
     new lang_string('label:githubproject_help', 'local_bulk_roles_importer'),
-    'moodle/template-01/roles'
+    ''
 );
 $settingsmain->add($setting);
 $settingsmain->hide_if(

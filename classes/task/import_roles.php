@@ -55,6 +55,11 @@ class import_roles extends scheduled_task {
             mtrace(get_string('error:strategy_not_automatic', 'local_bulk_roles_importer', $strategy));
             return;
         }
+        // An empty project is how an administrator leaves the Git import off.
+        if (trim((string)get_config('local_bulk_roles_importer', $strategy . 'project'), " \t\n\r\0\x0B/") === '') {
+            mtrace(get_string('log:no_repository', 'local_bulk_roles_importer'));
+            return;
+        }
 
         $rolesimporter = new roles_importer();
         $rolesimporter->import_roles($strategy);

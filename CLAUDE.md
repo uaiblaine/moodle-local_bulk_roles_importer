@@ -116,6 +116,14 @@ settings.php, settings/                admin settings (Users > Permissions)
 - **Git import bounds** (`gitprovider_api::MAX_FILES`, `MAX_FILE_BYTES`, `MAX_TOTAL_BYTES`) match the
   ZIP upload's; the count and the total throw out of `get_roles()` before the importer writes, an
   oversize file is a per-file `fetcherror`. Tests shrink them in an anonymous subclass.
+- **Core's `\curl` does not verify TLS peers unless asked** (`resetopt()` sets `CURLOPT_SSL_VERIFYPEER`
+  to 0): `gitprovider_api::curl_options()` sets it; any new outbound request goes through `request()`.
+- **Tokens are `admin_setting_encryptedpassword`**: read them through `gitprovider_api::read_token()`,
+  which fails closed on a value it cannot decrypt; `local\settings_migration` encrypts old clear ones.
+- **An empty project is "Git import off"**: no code default names a repository (the old placeholder was
+  someone else's namespace), and the task logs and returns.
+- **`walk_tree()` detects cycles on the ancestor chain, not with a global visited set**: Git stores an
+  identical folder once, so the same tree id in two places is legitimate.
 - **Every door asks `local\access`**: a new page or settings page calls it (pinned by
   `tests/local/access_test.php`).
 

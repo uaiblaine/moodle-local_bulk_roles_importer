@@ -861,6 +861,7 @@ final class roles_importer_test extends advanced_testcase {
         global $CFG;
 
         set_config('roleretrievalsource', 'github', 'local_bulk_roles_importer');
+        set_config('githubproject', 'owner/repo', 'local_bulk_roles_importer');
         $CFG->lock_factory = '\\local_bulk_roles_importer\\fixtures\\refusing_lock_factory';
         fixtures\refusing_lock_factory::$asked = [];
 
@@ -872,6 +873,54 @@ final class roles_importer_test extends advanced_testcase {
             $this->assertSame(['import'], fixtures\refusing_lock_factory::$asked);
             unset($CFG->lock_factory);
         }
+    }
+
+    /**
+     * Text from a preset or a file name never starts a new line in the task's output.
+     *
+     * @return void
+     */
+    public function test_log_lines_cannot_be_forged(): void {
+        $rolemanager = $this->createMock(role_manager::class);
+        $output = $this->run_import($rolemanager, [(object)[
+            'xml' => '<role/>',
+            'shortname' => 'forgery',
+            'filename' => "roles/a.xml\n   - admin [created]\r\x1b[2K\u{2028}\u{202E}lmx.b",
+        ]]);
+
+        // The forged text is there, on the line of the file it came with.
+        $this->assertStringContainsString('roles/a.xml    - admin [created]', $output);
+        $this->assertDoesNotMatchRegularExpression('/^\s*- admin \[created\]/m', $output);
+        $this->assertDoesNotMatchRegularExpression('/[\r\x1b]/', $output);
+        // Nor does a Unicode line separator or a right-to-left override, which reorders what follows.
+        $this->assertDoesNotMatchRegularExpression('/[\x{2028}\x{202E}]/u', $output);
+        $this->assertStringContainsString('lmx.b', $output);
+    }
+
+    /**
+     * Without a repository the task imports nothing and says so; the task ships enabled.
+     *
+     * Core's upgrade copies a task's default "disabled" onto every task an administrator never
+     * customised, so a default of 1 would switch off working imports on upgrade: the empty project
+     * is what keeps a new site from importing.
+     *
+     * @return void
+     */
+    public function test_task_without_repository_does_nothing(): void {
+        global $CFG;
+
+        foreach (['github', 'gitlab'] as $provider) {
+            set_config('roleretrievalsource', $provider, 'local_bulk_roles_importer');
+            set_config($provider . 'project', '', 'local_bulk_roles_importer');
+            ob_start();
+            (new task\import_roles())->execute();
+            $output = ob_get_clean();
+            $this->assertStringContainsString(get_string('log:no_repository', 'local_bulk_roles_importer'), $output, $provider);
+        }
+
+        $tasks = [];
+        require($CFG->dirroot . '/local/bulk_roles_importer/db/tasks.php');
+        $this->assertArrayNotHasKey('disabled', $tasks[0]);
     }
 
     /**

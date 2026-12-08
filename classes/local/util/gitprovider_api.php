@@ -86,6 +86,12 @@ abstract class gitprovider_api implements gitprovider_api_interface {
     protected const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 
     /**
+     * @var int Most role files of one import that may fail to download before the run stops; a refused
+     *     file is not counted in MAX_TOTAL_BYTES, so this bounds what refused files cost.
+     */
+    protected const MAX_FETCH_FAILURES = 20;
+
+    /**
      * Construct method.
      */
     public function __construct() {
@@ -114,9 +120,12 @@ abstract class gitprovider_api implements gitprovider_api_interface {
      * Get the configured API URL, always over https.
      *
      * The access token travels in a request header, so an http URL, or one without a scheme, is asked
-     * over https instead of sending the token in clear; a server without TLS gives no answer.
+     * over https instead of sending the token in clear; a server without TLS gives no answer. Anything
+     * else that is not a plain https URL with a host (another scheme, credentials, a query or a
+     * fragment, which PARAM_URL accepts) is refused before a request is made.
      *
      * @return string
+     * @throws provider_exception error:provider_config when the URL is not a plain https URL.
      */
     protected function get_url(): string {
         $url = rtrim($this->url, '/');
@@ -126,7 +135,44 @@ abstract class gitprovider_api implements gitprovider_api_interface {
             // A URL setting accepts a value without a scheme, which libcurl would ask over http.
             $url = 'https://' . $url;
         }
+        $parts = parse_url($url);
+        if (
+            !is_array($parts) || strtolower($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])
+            || preg_match('/[\x00-\x20\x7F]/', $url)
+        ) {
+            throw new provider_exception(
+                'error:provider_config',
+                get_string('label:' . $this->get_provider_name() . 'url', 'local_bulk_roles_importer')
+            );
+        }
         return $url;
+    }
+
+    /**
+     * Read a token setting, stored encrypted by its admin setting.
+     *
+     * A value without core's encryption prefix was saved before the setting encrypted it and is used as
+     * it is until the upgrade step encrypts it. An encrypted value that cannot be decrypted (a missing
+     * or other key, on a node whose secret folder is not shared) is never sent as it is.
+     *
+     * @param string $name Setting name.
+     * @return string
+     * @throws provider_exception error:provider_config when the token cannot be decrypted.
+     */
+    protected function read_token(string $name): string {
+        $stored = trim((string)get_config('local_bulk_roles_importer', $name));
+        if (!str_starts_with($stored, \core\encryption::METHOD_SODIUM . ':')) {
+            return $stored;
+        }
+        try {
+            return \core\encryption::decrypt($stored);
+        } catch (\moodle_exception $e) {
+            throw new provider_exception(
+                'error:provider_config',
+                get_string('label:' . $this->get_provider_name() . 'token', 'local_bulk_roles_importer')
+            );
+        }
     }
 
     /**
@@ -224,18 +270,20 @@ abstract class gitprovider_api implements gitprovider_api_interface {
      *
      * Kept separate so tests can replace the transport. Core's \curl would follow a redirect itself and
      * send the authentication header to wherever it points, so redirects are left to {@see self::request()},
-     * which follows only those that stay within the configured origin. The body is capped at
-     * {@see self::MAX_BYTES} as it arrives: the request offers no compression and keeps decoding off,
-     * so the bytes counted are the bytes kept.
+     * which follows only those that stay within the configured origin. The body is capped at $maxbytes
+     * as it arrives: the request offers no compression and keeps decoding off, so the bytes counted are
+     * the bytes kept.
      *
      * @param string $url Full URL.
+     * @param int $maxbytes Largest body accepted.
      * @return stdClass Object with status (int), body (string), error (string) and location (string,
      *     the Location header of a redirect, empty otherwise).
      */
-    protected function http_get(string $url): stdClass {
+    protected function http_get(string $url, int $maxbytes = self::MAX_BYTES): stdClass {
+        $toolarge = false;
         $curl = new \curl();
         $curl->setHeader($this->get_headers());
-        $body = $curl->get($url, [], $this->curl_options());
+        $body = $curl->get($url, [], $this->curl_options($maxbytes, $toolarge));
         $info = $curl->get_info();
 
         $location = '';
@@ -245,10 +293,10 @@ abstract class gitprovider_api implements gitprovider_api_interface {
             }
         }
 
-        $error = $curl->get_errno() ? (string)$curl->error : '';
+        $error = $this->transport_error($curl);
         $body = is_string($body) ? $body : '';
-        if ($error === '' && strlen($body) > static::MAX_BYTES) {
-            $error = 'response larger than ' . display_size(static::MAX_BYTES);
+        if ($toolarge || strlen($body) > $maxbytes) {
+            $error = 'response larger than ' . display_size($maxbytes);
         }
 
         return (object)[
@@ -260,21 +308,48 @@ abstract class gitprovider_api implements gitprovider_api_interface {
     }
 
     /**
-     * Options of every request: no redirect followed by \curl, bounded time and size, no compression.
+     * The transport error of a finished request, or an empty string.
      *
+     * A URL the site's cURL security settings block sets \curl's error but no errno, and comes back as
+     * a body with status 0; reading errno alone would report it as an unknown error.
+     *
+     * @param \curl $curl The request's client.
+     * @return string
+     */
+    protected function transport_error(\curl $curl): string {
+        // The text comes from libcurl and, for a blocked URL, from core: it reaches the log as one line.
+        $error = trim(log_text::one_line((string)$curl->error));
+        if ($error === '' && $curl->get_errno()) {
+            $error = 'cURL error ' . $curl->get_errno();
+        }
+        return $error;
+    }
+
+    /**
+     * Options of every request: the server's certificate checked, no redirect followed by \curl, bounded
+     * time and size, no compression.
+     *
+     * Core's \curl sets CURLOPT_SSL_VERIFYPEER to 0 unless the caller asks, so the token would go to any
+     * server that answers for the host.
+     *
+     * @param int $maxbytes Largest body accepted.
+     * @param bool $toolarge Set to true when the transfer is aborted for its size.
      * @return array \curl options keyed by constant name.
      */
-    protected function curl_options(): array {
+    protected function curl_options(int $maxbytes, bool &$toolarge): array {
         return [
+            'CURLOPT_SSL_VERIFYPEER' => true,
+            'CURLOPT_SSL_VERIFYHOST' => 2,
             'CURLOPT_FOLLOWLOCATION' => 0,
             'CURLOPT_TIMEOUT' => static::TIMEOUT,
             'CURLOPT_CONNECTTIMEOUT' => static::CONNECT_TIMEOUT,
             'CURLOPT_ENCODING' => 'identity',
             'CURLOPT_HTTP_CONTENT_DECODING' => 0,
             'CURLOPT_NOPROGRESS' => false,
-            'CURLOPT_PROGRESSFUNCTION' => function ($handle, $downloadtotal, $downloaded): int {
-                // A non-zero answer aborts the transfer.
-                return ($downloaded > static::MAX_BYTES) ? 1 : 0;
+            'CURLOPT_PROGRESSFUNCTION' => function ($handle, $downloadtotal, $downloaded) use ($maxbytes, &$toolarge): int {
+                // A non-zero answer aborts the transfer; a body announced over the cap is not waited for.
+                $toolarge = ($downloadtotal > $maxbytes || $downloaded > $maxbytes);
+                return $toolarge ? 1 : 0;
             },
         ];
     }
@@ -306,6 +381,9 @@ abstract class gitprovider_api implements gitprovider_api_interface {
      * @return string Absolute URL to request next, or an empty string when the redirect is not followed.
      */
     protected function redirect_target(string $location): string {
+        if ($location === '' || preg_match('/[\x00-\x20\x7F]/', $location)) {
+            return '';
+        }
         $base = $this->get_url();
         if (str_starts_with($location, '/') && !str_starts_with($location, '//')) {
             $parts = parse_url($base);
@@ -323,11 +401,12 @@ abstract class gitprovider_api implements gitprovider_api_interface {
      * configured origin ({@see self::redirect_target()}).
      *
      * @param string $url Full URL.
+     * @param int $maxbytes Largest body accepted.
      * @return string
      * @throws provider_exception On transport errors, non-200 responses and redirects that are not followed.
      */
-    protected function request(string $url): string {
-        $response = $this->http_get($url);
+    protected function request(string $url, int $maxbytes = self::MAX_BYTES): string {
+        $response = $this->http_get($url, $maxbytes);
         for ($hop = 0; $response->error === '' && in_array($response->status, static::REDIRECT_CODES, true); $hop++) {
             $target = ($hop < static::MAX_REDIRECTS) ? $this->redirect_target((string)($response->location ?? '')) : '';
             if ($target === '') {
@@ -337,7 +416,7 @@ abstract class gitprovider_api implements gitprovider_api_interface {
                 ]);
             }
             $url = $target;
-            $response = $this->http_get($url);
+            $response = $this->http_get($url, $maxbytes);
         }
         if ($response->status !== 200 || $response->error !== '') {
             $message = ($response->error !== '') ? $response->error : $this->extract_error_message($response->body);
@@ -354,11 +433,12 @@ abstract class gitprovider_api implements gitprovider_api_interface {
      * Perform a GET request and decode a JSON object response.
      *
      * @param string $url Full URL.
+     * @param int $maxbytes Largest body accepted.
      * @return stdClass
      * @throws provider_exception
      */
-    protected function request_object(string $url): stdClass {
-        $data = json_decode($this->request($url));
+    protected function request_object(string $url, int $maxbytes = self::MAX_BYTES): stdClass {
+        $data = json_decode($this->request($url, $maxbytes));
         if (!$data instanceof stdClass) {
             throw $this->malformed($url, 'expected a JSON object');
         }
@@ -451,22 +531,20 @@ abstract class gitprovider_api implements gitprovider_api_interface {
         if (!is_string($message) || trim($message) === '') {
             return get_string('error:unknown', 'local_bulk_roles_importer');
         }
-        return core_text::substr(clean_param($message, PARAM_NOTAGS), 0, 200);
+        // The message reaches the import log: one line, no control characters.
+        $message = trim(log_text::one_line(clean_param($message, PARAM_NOTAGS)));
+        return core_text::substr($message, 0, 200);
     }
 
     /**
-     * Describe a request URL for logs: path and query only, no host or credentials.
+     * Describe a request URL for logs: the path only, no host, credentials or query, which a redirect
+     * within the origin may fill with a signature.
      *
      * @param string $url Full URL.
      * @return string
      */
     protected function describe_endpoint(string $url): string {
-        $parts = parse_url($url);
-        $endpoint = $parts['path'] ?? '';
-        if (!empty($parts['query'])) {
-            $endpoint .= '?' . $parts['query'];
-        }
-        return $endpoint;
+        return (string)(parse_url($url, PHP_URL_PATH) ?? '');
     }
 
     /**
@@ -504,7 +582,7 @@ abstract class gitprovider_api implements gitprovider_api_interface {
      *
      * @return string[] Configured paths, or an empty array to import the entire branch.
      */
-    private function get_preset_paths(): array {
+    protected function get_preset_paths(): array {
         $configured = $this->get_config_with_default($this->get_provider_name() . 'paths', '');
         $paths = [];
         foreach (preg_split('/\r\n|\r|\n/', $configured) as $line) {
@@ -519,6 +597,26 @@ abstract class gitprovider_api implements gitprovider_api_interface {
             $paths[] = $path;
         }
         return array_unique($paths);
+    }
+
+    /**
+     * Whether a repository folder can hold a selected file: it is one of the configured paths, lies
+     * under one, or leads to one.
+     *
+     * @param string $folder Folder path, without a trailing slash.
+     * @param string[] $paths Configured paths, or an empty array to select all files.
+     * @return bool
+     */
+    protected function folder_may_hold_presets(string $folder, array $paths): bool {
+        if ($paths === []) {
+            return true;
+        }
+        foreach ($paths as $path) {
+            if ($path === $folder || str_starts_with($path, $folder . '/') || str_starts_with($folder, $path . '/')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -570,6 +668,7 @@ abstract class gitprovider_api implements gitprovider_api_interface {
             ]);
         }
         $bytes = 0;
+        $failures = 0;
 
         foreach ($files as $file) {
             $path = $file->path;
@@ -598,6 +697,9 @@ abstract class gitprovider_api implements gitprovider_api_interface {
                     // Report this file and continue; the importer fails the run afterwards.
                     $role = (object)['invalid' => true, 'fetcherror' => $e->getMessage()];
                     $xml = '';
+                    if (++$failures > static::MAX_FETCH_FAILURES) {
+                        throw new provider_exception('error:git_too_many_failures', static::MAX_FETCH_FAILURES);
+                    }
                 }
                 $bytes += strlen($xml);
                 if ($bytes > static::MAX_TOTAL_BYTES) {

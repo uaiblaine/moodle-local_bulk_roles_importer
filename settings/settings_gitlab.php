@@ -60,11 +60,11 @@ $settingsmain->hide_if(
 );
 
 // GitLab - Auth token.
-$setting = new admin_setting_configpasswordunmask(
+// Encrypted at rest with the site's key and never sent back to the browser.
+$setting = new admin_setting_encryptedpassword(
     'local_bulk_roles_importer/gitlabtoken',
     new lang_string('label:gitlabtoken', 'local_bulk_roles_importer'),
-    new lang_string('label:gitlabtoken_help', 'local_bulk_roles_importer'),
-    ''
+    new lang_string('label:gitlabtoken_help', 'local_bulk_roles_importer')
 );
 $settingsmain->add($setting);
 $settingsmain->hide_if(
@@ -79,7 +79,7 @@ $setting = new admin_setting_configtext(
     'local_bulk_roles_importer/gitlabproject',
     new lang_string('label:gitlabproject', 'local_bulk_roles_importer'),
     new lang_string('label:gitlabproject_help', 'local_bulk_roles_importer'),
-    'moodle/template-01/roles'
+    ''
 );
 $settingsmain->add($setting);
 $settingsmain->hide_if(

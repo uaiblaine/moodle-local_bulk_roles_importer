@@ -54,12 +54,13 @@ class gitlab_api extends gitprovider_api {
 
     #[\Override]
     protected function set_token(): void {
-        $this->token = (string)get_config('local_bulk_roles_importer', 'gitlabtoken');
+        $this->token = $this->read_token('gitlabtoken');
     }
 
     #[\Override]
     protected function set_project(): void {
-        $this->project = trim($this->get_config_with_default('gitlabproject', 'moodle/template-01/roles'), '/');
+        // No default: an empty project means no repository, never a placeholder someone else may own.
+        $this->project = trim($this->get_config_with_default('gitlabproject', ''), '/');
     }
 
     #[\Override]
@@ -133,6 +134,6 @@ class gitlab_api extends gitprovider_api {
     public function get_file_content(string $ref, string $filepath): string {
         $url = $this->get_project_url() . '/repository/files/' . rawurlencode($filepath) . '/raw?' .
             $this->query(['ref' => $ref]);
-        return $this->request($url);
+        return $this->request($url, static::MAX_FILE_BYTES);
     }
 }

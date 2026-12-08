@@ -27,7 +27,7 @@ defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'local_bulk_roles_importer';
 $plugin->release = '1.1.0+uai.1';
-$plugin->version = 2026120800;
+$plugin->version = 2026120801;
 $plugin->requires = 2026100500;
 $plugin->supported = [503, 503];
 $plugin->maturity = MATURITY_STABLE;
